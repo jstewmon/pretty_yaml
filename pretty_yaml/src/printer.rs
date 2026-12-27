@@ -1,4 +1,5 @@
-use crate::config::{LanguageOptions, ProseWrap, Quotes};
+use crate::config::{LanguageOptions, ProseWrap, QuoteStyle, Quotes};
+use crate::scalar::{can_render_as_plain, scalar_value};
 use rowan::{
     Direction,
     ast::{AstChildren, AstNode},
@@ -8,7 +9,15 @@ use std::ops::Range;
 use tiny_pretty::Doc;
 use yaml_parser::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, YamlLanguage, ast::*};
 
+#[derive(Clone, Copy)]
+pub(super) enum ValueIndent {
+    None,
+    BlockOnly,
+    BlockAndContinuation,
+}
+
 pub(super) struct Ctx<'a> {
+    pub value_indent: ValueIndent,
     pub indent_width: usize,
     pub options: &'a LanguageOptions,
 }
@@ -172,7 +181,7 @@ impl DocGen for BlockScalar {
                                     }
                                 });
                                 let mut docs = vec![];
-                                intersperse_lines(&mut docs, lines, ProseWrap::Preserve, ctx);
+                                intersperse_lines(&mut docs, lines, ProseWrap::Preserve, 0);
                                 format_block_tail(tail, space_len, &mut docs);
                                 if node
                                     .parent()
@@ -365,7 +374,9 @@ impl DocGen for Flow {
                 docs.append(&mut trivia_docs);
             }
         }
-        if let Some(double_quoted) = self.double_qouted_scalar() {
+        if let Some(normalized) = normalize_quotes(self, ctx) {
+            docs.push(normalized);
+        } else if let Some(double_quoted) = self.double_qouted_scalar() {
             let text = double_quoted.text();
             let text = text
                 .get(1..text.len() - 1)
@@ -437,7 +448,12 @@ impl DocGen for Flow {
                     }
                 }
                 let lines = token_text.lines().map(|s| s.trim().to_owned());
-                intersperse_lines(&mut docs, lines, ctx.options.prose_wrap.clone(), ctx);
+                intersperse_lines(
+                    &mut docs,
+                    lines,
+                    ctx.options.prose_wrap.clone(),
+                    ctx.indent_width,
+                );
             }
         } else if let Some(flow_seq) = self.flow_seq() {
             docs.push(flow_seq.doc(ctx));
@@ -446,7 +462,13 @@ impl DocGen for Flow {
         } else if let Some(alias) = self.alias() {
             docs.push(alias.doc(ctx));
         }
-        Doc::list(docs)
+        let inline = Doc::list(docs);
+        if matches!(ctx.options.prose_wrap, ProseWrap::Block)
+            && let Some(block) = prose_block(self, &inline, ctx)
+        {
+            return block;
+        }
+        inline
     }
 }
 
@@ -874,8 +896,7 @@ where
             } else if !has_trivias_before_colon {
                 docs.push(Doc::space());
             }
-            let doc = Doc::list(value_docs).append(value.doc(ctx));
-            if value
+            let nest = if value
                 .syntax()
                 .children()
                 .find(|child| child.kind() == SyntaxKind::BLOCK)
@@ -883,37 +904,51 @@ where
                 .flat_map(|block| block.children())
                 .any(|child| child.kind() == SyntaxKind::BLOCK_SEQ)
             {
-                if ctx.options.indent_block_sequence_in_map {
-                    docs.push(doc.nest(ctx.indent_width));
-                } else {
-                    docs.push(doc);
-                }
-            } else if has_line_break
-                || value
-                    .syntax()
-                    .children()
-                    .find(|child| child.kind() == SyntaxKind::BLOCK)
-                    .iter()
-                    .flat_map(|block| block.children())
-                    .any(|child| child.kind() == SyntaxKind::BLOCK_MAP)
-                || value
-                    .syntax()
-                    .children()
-                    .find(|child| child.kind() == SyntaxKind::FLOW)
-                    .iter()
-                    .flat_map(|block| block.children_with_tokens())
-                    .any(|element| {
-                        if let SyntaxElement::Token(token) = element {
-                            token.text().contains(['\n', '\r'])
-                        } else {
-                            false
-                        }
-                    })
-            {
-                docs.push(doc.nest(ctx.indent_width));
+                ctx.options.indent_block_sequence_in_map
             } else {
-                docs.push(doc);
-            }
+                has_line_break
+                    || value
+                        .syntax()
+                        .children()
+                        .find(|child| child.kind() == SyntaxKind::BLOCK)
+                        .iter()
+                        .flat_map(|block| block.children())
+                        .any(|child| child.kind() == SyntaxKind::BLOCK_MAP)
+                    || value
+                        .syntax()
+                        .children()
+                        .find(|child| child.kind() == SyntaxKind::FLOW)
+                        .iter()
+                        .flat_map(|block| block.children_with_tokens())
+                        .any(|element| {
+                            if let SyntaxElement::Token(token) = element {
+                                token.text().contains(['\n', '\r'])
+                            } else {
+                                false
+                            }
+                        })
+            };
+            // Below a key, plain continuations align with the value, while
+            // block content needs one more level than its header.
+            let value_indent = if value.syntax().kind() != SyntaxKind::BLOCK_MAP_VALUE {
+                ValueIndent::None
+            } else if has_line_break {
+                ValueIndent::BlockOnly
+            } else if nest {
+                ValueIndent::None
+            } else {
+                ValueIndent::BlockAndContinuation
+            };
+            let value_ctx = Ctx {
+                value_indent,
+                ..*ctx
+            };
+            let doc = Doc::list(value_docs).append(value.doc(&value_ctx));
+            docs.push(if nest {
+                doc.nest(ctx.indent_width)
+            } else {
+                doc
+            });
         }
     }
 
@@ -1242,6 +1277,177 @@ fn format_comment(token: &SyntaxToken, ctx: &Ctx) -> Doc<'static> {
     }
 }
 
+fn normalize_quotes(flow: &Flow, ctx: &Ctx) -> Option<Doc<'static>> {
+    if matches!(ctx.options.quote_style, QuoteStyle::Preserve) || flow.properties().is_some() {
+        return None;
+    }
+    let parent = flow.syntax().parent()?.kind();
+    let in_flow = match parent {
+        SyntaxKind::FLOW_MAP_VALUE | SyntaxKind::FLOW_SEQ_ENTRY => true,
+        SyntaxKind::BLOCK_MAP_VALUE | SyntaxKind::BLOCK_SEQ_ENTRY | SyntaxKind::DOCUMENT => false,
+        _ => return None,
+    };
+    let token = flow.syntax().first_child_or_token()?.into_token()?;
+    if token.text().contains(['\r', '\n']) {
+        return None;
+    }
+    match (&ctx.options.quote_style, token.kind()) {
+        (
+            QuoteStyle::Minimal,
+            SyntaxKind::DOUBLE_QUOTED_SCALAR | SyntaxKind::SINGLE_QUOTED_SCALAR,
+        ) => {
+            let value = scalar_value(&token)?;
+            if !can_render_as_plain(&value, in_flow)
+                || (matches!(ctx.options.prose_wrap, ProseWrap::Always)
+                    && (value.contains("  ")
+                        || (parent == SyntaxKind::DOCUMENT && value.contains(' '))))
+            {
+                return None;
+            }
+            // Sequence entries already indent their continuation lines.
+            let indent = match parent {
+                SyntaxKind::BLOCK_SEQ_ENTRY | SyntaxKind::FLOW_SEQ_ENTRY => 0,
+                SyntaxKind::BLOCK_MAP_VALUE
+                    if !matches!(ctx.value_indent, ValueIndent::BlockAndContinuation) =>
+                {
+                    0
+                }
+                _ => ctx.indent_width,
+            };
+            let mut docs = vec![];
+            intersperse_lines(
+                &mut docs,
+                std::iter::once(value),
+                ctx.options.prose_wrap.clone(),
+                indent,
+            );
+            Some(Doc::list(docs))
+        }
+        (QuoteStyle::Always, SyntaxKind::PLAIN_SCALAR) => {
+            let value = scalar_value(&token)?;
+            let single = match ctx.options.quotes {
+                Quotes::ForceSingle => true,
+                Quotes::ForceDouble => false,
+                Quotes::PreferSingle => !value.contains('\'') || value.contains(['\\', '"']),
+                Quotes::PreferDouble => value.contains(['\\', '"']),
+            };
+            Some(Doc::text(if single {
+                format!("'{}'", value.replace('\'', "''"))
+            } else {
+                format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+            }))
+        }
+        _ => None,
+    }
+}
+
+// An existing blank separator before the next entry contributes one
+// newline to a newly generated keep block. At EOF only the root break
+// is printed. Existing keep blocks already own their entire tail.
+fn block_content<'a>(value: &'a str, token: &SyntaxToken) -> (&'a str, &'static str, &'static str) {
+    if value.ends_with("\n\n") {
+        let has_separator = !keeps_breaks(token)
+            && token.next_token().is_some_and(|ws| {
+                ws.kind() == SyntaxKind::WHITESPACE
+                    && ws.next_token().is_some()
+                    && separator_breaks(&ws) > 1
+            });
+        let content = if has_separator {
+            &value[..value.len() - 1]
+        } else {
+            value
+        };
+        (content, "|+", ">+")
+    } else if value.ends_with('\n') {
+        (value, "|", ">")
+    } else {
+        (value, "|-", ">-")
+    }
+}
+
+// Only convert scalars whose value we can recover from the concrete syntax.
+// In particular, physical line breaks in flow scalars can represent spaces.
+fn prose_block(flow: &Flow, inline: &Doc<'static>, ctx: &Ctx) -> Option<Doc<'static>> {
+    let parent = flow.syntax().parent()?.kind();
+    if !matches!(
+        parent,
+        SyntaxKind::BLOCK_MAP_VALUE | SyntaxKind::BLOCK_SEQ_ENTRY
+    ) || flow.properties().is_some()
+        || ctx.indent_width == 0
+    {
+        return None;
+    }
+    let token = flow.syntax().first_child_or_token()?.into_token()?;
+    // An inline comment would become part of the last content line.
+    let next = token.next_token().and_then(|t| match t.kind() {
+        SyntaxKind::WHITESPACE if !t.text().contains('\n') => t.next_token(),
+        _ => Some(t),
+    });
+    if next.is_some_and(|t| t.kind() == SyntaxKind::COMMENT) {
+        return None;
+    }
+    let value = scalar_value(&token)?;
+    let (value, literal_header, folded_header) = block_content(&value, &token);
+    if literal_header == "|+" && value.trim_matches('\n').is_empty() {
+        let mut docs = vec![Doc::text(literal_header)];
+        docs.extend(value.lines().map(|_| Doc::empty_line()));
+        return Some(Doc::list(docs));
+    }
+    if value.starts_with(char::is_whitespace)
+        || value
+            .chars()
+            .any(|c| c.is_whitespace() && !matches!(c, ' ' | '\n'))
+        || value.lines().any(|s| s.ends_with(char::is_whitespace))
+    {
+        return None;
+    }
+    let block = |header, body| {
+        let mut body = Doc::list(body);
+        if parent == SyntaxKind::BLOCK_MAP_VALUE && !matches!(ctx.value_indent, ValueIndent::None) {
+            body = body.nest(ctx.indent_width);
+        }
+        Doc::text(header).append(body)
+    };
+
+    let literal = value.contains('\n').then(|| {
+        let mut body = vec![Doc::hard_line()];
+        intersperse_lines(
+            &mut body,
+            value.lines().map(str::to_owned),
+            ProseWrap::Preserve,
+            0,
+        );
+        block(literal_header, body)
+    });
+
+    // More-indented lines follow different YAML folding rules.
+    if !value.contains(' ') || value.contains("  ") || value.contains("\n ") {
+        return literal;
+    }
+    let mut body = Vec::new();
+    for (i, line) in value.lines().enumerate() {
+        // Each empty source line preserves one newline in the decoded value.
+        if i > 0 {
+            body.push(Doc::empty_line());
+        }
+        if line.is_empty() {
+            continue;
+        }
+        body.push(Doc::hard_line());
+        for (j, word) in line.split(' ').enumerate() {
+            if j > 0 {
+                body.push(Doc::soft_line());
+            }
+            body.push(Doc::text(word.to_owned()));
+        }
+    }
+    let folded = block(folded_header, body);
+    Some(match literal {
+        Some(literal) => literal.union(folded),
+        None => Doc::flat_or_break(inline.clone(), folded).group(),
+    })
+}
+
 fn format_quoted_scalar(
     text: &str,
     quotes_option: Option<&Quotes>,
@@ -1354,11 +1560,11 @@ fn intersperse_lines(
     docs: &mut Vec<Doc<'static>>,
     mut lines: impl Iterator<Item = String>,
     prose_wrap: ProseWrap,
-    ctx: &Ctx,
+    continuation_indent: usize,
 ) {
     if let Some(line) = lines.next() {
         match prose_wrap {
-            ProseWrap::Preserve => {
+            ProseWrap::Preserve | ProseWrap::Block => {
                 docs.push(Doc::text(line));
             }
             ProseWrap::Always => {
@@ -1368,7 +1574,7 @@ fn intersperse_lines(
                     if c == ' ' && chars.peek().is_some_and(|next| !next.is_ascii_whitespace()) {
                         docs.extend_from_slice(&[
                             Doc::text(mem::take(&mut piece)),
-                            Doc::soft_line().nest(ctx.indent_width),
+                            Doc::soft_line().nest(continuation_indent),
                         ]);
                     } else {
                         piece.push(c);

@@ -1,0 +1,8 @@
+literal: "first\nsecond\n\n"
+folded: "one two three four five six seven eight\n\n\n"
+empty: "\n\n"
+separated: "text\n\n"
+
+nested:
+  - "text\n\n\n"
+  - "one two three four five six seven eight\n\n"

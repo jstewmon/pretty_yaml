@@ -1,0 +1,26 @@
+---
+source: pretty_yaml/tests/fmt.rs
+---
+literal: |+
+  first
+  second
+
+folded: >+
+  one two three four
+  five six seven eight
+
+
+empty: |+
+
+
+separated: |+
+  text
+
+nested:
+  - |+
+    text
+
+
+  - >+
+    one two three four
+    five six seven eight

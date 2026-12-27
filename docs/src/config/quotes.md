@@ -1,6 +1,6 @@
 # `quotes`
 
-Control the quotes.
+Choose the quote character. Use [quoteStyle](./quote-style.md) to add or remove quotes.
 
 Possible options:
 

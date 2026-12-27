@@ -1,0 +1,15 @@
+[minimal]
+quoteStyle = "minimal"
+proseWrap = "block"
+printWidth = 40
+
+[always]
+quoteStyle = "always"
+proseWrap = "block"
+printWidth = 40
+
+[minimal-default-wrap]
+quoteStyle = "minimal"
+
+[always-default-wrap]
+quoteStyle = "always"

@@ -1,0 +1,10 @@
+"this is a long key with words": short
+flow: ["this is a long string in a list"]
+tag: !!str "long string with a tag"
+anchor: &id "long string with anchor"
+comment: "long string with comment" # keep
+escaped: "long string with \u0041 escape"
+repeat: 'long  string with two spaces'
+leading: " first\nsecond"
+trailing: "first \nsecond"
+timestamp: 2001-12-15 02:59:43.1 Z

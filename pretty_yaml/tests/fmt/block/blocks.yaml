@@ -1,0 +1,30 @@
+fits: "12345678 1234567"
+over: "12345678 12345678"
+plain: first second third fourth fifth
+nested:
+  - first second third fourth fifth sixth
+  - "one\ntwo"
+  - key: 'isn''t this a long enough sentence'
+escaped: "a \"quoted\" word and a \\n sequence"
+literal: "first\n\n  second\nlast"
+clip: "first\nsecond\n"
+paragraphs: "first
+  line
+
+  second"
+manual: a manually
+  wrapped sentence
+existing: >-
+  this line is already in a block
+long: "first line\nsecond line with too many words to fit"
+two: "one long line with many words\n\nanother long line with more words\n"
+# pretty-yaml-ignore
+untouched: "one long line with many words\nsecond line"
+below:
+  "abc
+
+    def"
+commented: # keep
+  "abc
+
+    def"

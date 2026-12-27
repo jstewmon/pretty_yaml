@@ -1,0 +1,7 @@
+[prefer-single]
+quoteStyle = "always"
+quotes = "preferSingle"
+
+[force-double]
+quoteStyle = "always"
+quotes = "forceDouble"
