@@ -55,7 +55,7 @@ path: 'C:\Users\admin'
 speech: 'she said "hello"'
 list:
   - "it's fine"
-  - 'it''s fine'
+  - "it's fine"
   - "yes please"
   - "100 years ago"
   # pretty-yaml-ignore

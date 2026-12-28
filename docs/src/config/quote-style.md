@@ -48,10 +48,13 @@ For example, `yes` can mean a boolean in YAML 1.1. Adding or removing quotes
 could change its type. The check is conservative and also leaves some
 numeric-looking strings such as `1.2.3` in their original style.
 
-Keys, tagged or anchored scalars, existing blocks, and manually wrapped
-values are outside the scope of this option. Unsupported escape sequences
+By itself this option leaves keys, tagged or anchored scalars, existing
+blocks and manually wrapped values alone. Unsupported escape sequences
 stay quoted. Flow collections impose additional restrictions on plain
 scalars, so `"one, two"` keeps its quotes inside a flow sequence.
 
 With [proseWrap](./prose-wrap.md) set to `"block"`, the formatter measures
 the normalized inline spelling before deciding whether to use a block.
+When a block becomes inline again, `"preserve"` uses quotes because the
+original inline style is unknown. Use `"minimal"` or `"always"` to make the
+result independent of the original style.

@@ -5,3 +5,13 @@ quotes = "preferSingle"
 [force-double]
 quoteStyle = "always"
 quotes = "forceDouble"
+
+[block-prefer-single]
+quoteStyle = "always"
+quotes = "preferSingle"
+proseWrap = "block"
+
+[block-force-double]
+quoteStyle = "always"
+quotes = "forceDouble"
+proseWrap = "block"

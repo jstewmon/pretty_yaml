@@ -132,7 +132,7 @@
         },
         {
           "const": "block",
-          "description": "Use folded blocks for long prose and literal blocks for multiline strings whose lines fit."
+          "description": "Reformat eligible strings as inline, folded or literal scalars based on their value and the available width."
         }
       ],
       "default": "preserve"

@@ -1,12 +1,12 @@
 use crate::config::{LanguageOptions, ProseWrap, QuoteStyle, Quotes};
-use crate::scalar::{can_render_as_plain, scalar_value};
+use crate::scalar::{block_scalar_value, can_render_as_plain, scalar_value};
 use rowan::{
     Direction,
     ast::{AstChildren, AstNode},
 };
 use std::mem;
 use std::ops::Range;
-use tiny_pretty::Doc;
+use tiny_pretty::{Doc, PrintOptions, print};
 use yaml_parser::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, YamlLanguage, ast::*};
 
 #[derive(Clone, Copy)]
@@ -17,9 +17,40 @@ pub(super) enum ValueIndent {
 }
 
 pub(super) struct Ctx<'a> {
+    pub print_options: PrintOptions,
     pub value_indent: ValueIndent,
     pub indent_width: usize,
     pub options: &'a LanguageOptions,
+}
+
+impl Ctx<'_> {
+    // Track block content indentation separately from the inline column.
+    // A mapping key does not take up space on a block's content lines.
+    fn indented_options(&self, indent: usize) -> PrintOptions {
+        PrintOptions {
+            width: self.print_options.width.saturating_sub(indent),
+            ..self.print_options.clone()
+        }
+    }
+
+    fn nested(&self, indent: usize, value_indent: ValueIndent) -> Self {
+        Self {
+            print_options: self.indented_options(indent),
+            value_indent,
+            ..*self
+        }
+    }
+
+    fn for_mapping_value(&self, kind: SyntaxKind, nest: bool, has_line_break: bool) -> Self {
+        // Below a key, plain continuations align with the value, while
+        // block content needs one more level than its header.
+        let value_indent = match kind {
+            SyntaxKind::BLOCK_MAP_VALUE if has_line_break => ValueIndent::BlockOnly,
+            SyntaxKind::BLOCK_MAP_VALUE if !nest => ValueIndent::BlockAndContinuation,
+            _ => ValueIndent::None,
+        };
+        self.nested(if nest { self.indent_width } else { 0 }, value_indent)
+    }
 }
 
 pub(super) trait DocGen {
@@ -90,6 +121,12 @@ impl DocGen for Block {
                 if !trivia_after_props_docs.is_empty() {
                     docs.append(&mut trivia_after_props_docs);
                 }
+            }
+            if !has_properties
+                && matches!(ctx.options.prose_wrap, ProseWrap::Block)
+                && let Some(doc) = existing_prose_block(self, &block_scalar, ctx)
+            {
+                return doc;
             }
             docs.push(block_scalar.doc(ctx));
         }
@@ -256,16 +293,18 @@ impl DocGen for BlockSeqEntry {
             }
         }
 
-        if let Some(block) = self.block() {
-            docs.push(block.doc(ctx));
-        } else if let Some(flow) = self.flow() {
-            docs.push(flow.doc(ctx));
-        }
-
-        Doc::list(docs).nest(match ctx.options.dash_spacing {
+        let indent = match ctx.options.dash_spacing {
             DashSpacing::OneSpace => 2,
             DashSpacing::Indent => ctx.indent_width,
-        })
+        };
+        let nested = ctx.nested(indent, ValueIndent::None);
+        if let Some(block) = self.block() {
+            docs.push(block.doc(&nested));
+        } else if let Some(flow) = self.flow() {
+            docs.push(flow.doc(&nested));
+        }
+
+        Doc::list(docs).nest(indent)
     }
 }
 
@@ -349,6 +388,11 @@ impl DocGen for Document {
 
 impl DocGen for Flow {
     fn doc(&self, ctx: &Ctx) -> Doc<'static> {
+        if matches!(ctx.options.prose_wrap, ProseWrap::Block)
+            && let Some(doc) = flow_prose(self, ctx)
+        {
+            return doc;
+        }
         let mut docs = Vec::with_capacity(1);
         if let Some(properties) = self.properties() {
             docs.push(properties.doc(ctx));
@@ -462,13 +506,7 @@ impl DocGen for Flow {
         } else if let Some(alias) = self.alias() {
             docs.push(alias.doc(ctx));
         }
-        let inline = Doc::list(docs);
-        if matches!(ctx.options.prose_wrap, ProseWrap::Block)
-            && let Some(block) = prose_block(self, &inline, ctx)
-        {
-            return block;
-        }
-        inline
+        Doc::list(docs)
     }
 }
 
@@ -928,21 +966,7 @@ where
                             }
                         })
             };
-            // Below a key, plain continuations align with the value, while
-            // block content needs one more level than its header.
-            let value_indent = if value.syntax().kind() != SyntaxKind::BLOCK_MAP_VALUE {
-                ValueIndent::None
-            } else if has_line_break {
-                ValueIndent::BlockOnly
-            } else if nest {
-                ValueIndent::None
-            } else {
-                ValueIndent::BlockAndContinuation
-            };
-            let value_ctx = Ctx {
-                value_indent,
-                ..*ctx
-            };
+            let value_ctx = ctx.for_mapping_value(value.syntax().kind(), nest, has_line_break);
             let doc = Doc::list(value_docs).append(value.doc(&value_ctx));
             docs.push(if nest {
                 doc.nest(ctx.indent_width)
@@ -1325,17 +1349,7 @@ fn normalize_quotes(flow: &Flow, ctx: &Ctx) -> Option<Doc<'static>> {
         }
         (QuoteStyle::Always, SyntaxKind::PLAIN_SCALAR) => {
             let value = scalar_value(&token)?;
-            let single = match ctx.options.quotes {
-                Quotes::ForceSingle => true,
-                Quotes::ForceDouble => false,
-                Quotes::PreferSingle => !value.contains('\'') || value.contains(['\\', '"']),
-                Quotes::PreferDouble => value.contains(['\\', '"']),
-            };
-            Some(Doc::text(if single {
-                format!("'{}'", value.replace('\'', "''"))
-            } else {
-                format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
-            }))
+            Some(quoted_string(&value, ctx))
         }
         _ => None,
     }
@@ -1365,9 +1379,28 @@ fn block_content<'a>(value: &'a str, token: &SyntaxToken) -> (&'a str, &'static 
     }
 }
 
-// Only convert scalars whose value we can recover from the concrete syntax.
-// In particular, physical line breaks in flow scalars can represent spaces.
-fn prose_block(flow: &Flow, inline: &Doc<'static>, ctx: &Ctx) -> Option<Doc<'static>> {
+fn quoted_string(value: &str, ctx: &Ctx) -> Doc<'static> {
+    let single = !value.contains('\n')
+        && match ctx.options.quotes {
+            Quotes::ForceSingle => true,
+            Quotes::ForceDouble => false,
+            Quotes::PreferSingle => !value.contains('\'') || value.contains(['\\', '"']),
+            Quotes::PreferDouble => value.contains(['\\', '"']),
+        };
+    Doc::text(if single {
+        format!("'{}'", value.replace('\'', "''"))
+    } else {
+        format!(
+            "\"{}\"",
+            value
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('\n', "\\n")
+        )
+    })
+}
+
+fn flow_prose(flow: &Flow, ctx: &Ctx) -> Option<Doc<'static>> {
     let parent = flow.syntax().parent()?.kind();
     if !matches!(
         parent,
@@ -1387,7 +1420,41 @@ fn prose_block(flow: &Flow, inline: &Doc<'static>, ctx: &Ctx) -> Option<Doc<'sta
         return None;
     }
     let value = scalar_value(&token)?;
-    let (value, literal_header, folded_header) = block_content(&value, &token);
+    prose_doc(&value, &token, ctx)
+}
+
+fn existing_prose_block(block: &Block, scalar: &BlockScalar, ctx: &Ctx) -> Option<Doc<'static>> {
+    let parent = block.syntax().parent()?.kind();
+    if !matches!(
+        parent,
+        SyntaxKind::BLOCK_MAP_VALUE | SyntaxKind::BLOCK_SEQ_ENTRY
+    ) || ctx.indent_width == 0
+    {
+        return None;
+    }
+    // Readers disagree on whether an unterminated block ends in a newline.
+    // Leave its ending to the regular block printer.
+    let token = scalar.text()?;
+    if preserve_block_ending(&token) {
+        return None;
+    }
+    let value = block_scalar_value(scalar)?;
+    // The normal block printer trims line endings. Protect data that
+    // would be lost there, including whitespace-only content lines.
+    if value.starts_with('\t')
+        || value
+            .lines()
+            .any(|line| line.ends_with(char::is_whitespace))
+    {
+        return Some(quoted_string(&value, ctx));
+    }
+    prose_doc(&value, &token, ctx)
+}
+
+// Use the same layout choices for all source styles. Only preserve mode
+// needs to know whether the input was plain.
+fn prose_doc(value: &str, token: &SyntaxToken, ctx: &Ctx) -> Option<Doc<'static>> {
+    let (value, literal_header, folded_header) = block_content(value, token);
     if literal_header == "|+" && value.trim_matches('\n').is_empty() {
         let mut docs = vec![Doc::text(literal_header)];
         docs.extend(value.lines().map(|_| Doc::empty_line()));
@@ -1401,15 +1468,38 @@ fn prose_block(flow: &Flow, inline: &Doc<'static>, ctx: &Ctx) -> Option<Doc<'sta
     {
         return None;
     }
-    let block = |header, body| {
-        let mut body = Doc::list(body);
-        if parent == SyntaxKind::BLOCK_MAP_VALUE && !matches!(ctx.value_indent, ValueIndent::None) {
-            body = body.nest(ctx.indent_width);
+    let block_indent = if matches!(ctx.value_indent, ValueIndent::None) {
+        0
+    } else {
+        ctx.indent_width
+    };
+    let block = |header, mut body: Doc<'static>| {
+        if block_indent > 0 {
+            body = body.nest(block_indent);
         }
         Doc::text(header).append(body)
     };
 
-    let literal = value.contains('\n').then(|| {
+    let inline = || {
+        let plain = match ctx.options.quote_style {
+            QuoteStyle::Preserve => token.kind() == SyntaxKind::PLAIN_SCALAR,
+            QuoteStyle::Minimal => can_render_as_plain(value, false),
+            QuoteStyle::Always => false,
+        };
+        if plain {
+            Doc::text(value.to_owned())
+        } else {
+            quoted_string(value, ctx)
+        }
+    };
+    let multiline = value.contains('\n');
+    let can_wrap = value.contains(' ') && !value.contains("  ") && !value.contains("\n ");
+    if multiline {
+        if can_wrap
+            && let Some(body) = multiline_folded_body(value, &ctx.indented_options(block_indent))
+        {
+            return Some(block(folded_header, body));
+        }
         let mut body = vec![Doc::hard_line()];
         intersperse_lines(
             &mut body,
@@ -1417,13 +1507,16 @@ fn prose_block(flow: &Flow, inline: &Doc<'static>, ctx: &Ctx) -> Option<Doc<'sta
             ProseWrap::Preserve,
             0,
         );
-        block(literal_header, body)
-    });
-
-    // More-indented lines follow different YAML folding rules.
-    if !value.contains(' ') || value.contains("  ") || value.contains("\n ") {
-        return literal;
+        return Some(block(literal_header, Doc::list(body)));
     }
+    Some(if can_wrap {
+        Doc::flat_or_break(inline(), block(">-", folded_body(value))).group()
+    } else {
+        inline()
+    })
+}
+
+fn folded_body(value: &str) -> Doc<'static> {
     let mut body = Vec::new();
     for (i, line) in value.lines().enumerate() {
         // Each empty source line preserves one newline in the decoded value.
@@ -1441,11 +1534,46 @@ fn prose_block(flow: &Flow, inline: &Doc<'static>, ctx: &Ctx) -> Option<Doc<'sta
             body.push(Doc::text(word.to_owned()));
         }
     }
-    let folded = block(folded_header, body);
-    Some(match literal {
-        Some(literal) => literal.union(folded),
-        None => Doc::flat_or_break(inline.clone(), folded).group(),
-    })
+    Doc::list(body)
+}
+
+fn multiline_folded_body(value: &str, options: &PrintOptions) -> Option<Doc<'static>> {
+    let width = options.width;
+    // Folding would introduce a visual gap between adjacent logical lines.
+    // Only reflow paragraphs that are already separated by blank lines.
+    let mut paragraphs = 0usize;
+    let mut previous_nonempty = false;
+    for line in value.lines() {
+        if line.is_empty() {
+            previous_nonempty = false;
+        } else if previous_nonempty {
+            return None;
+        } else {
+            paragraphs += 1;
+            previous_nonempty = true;
+        }
+    }
+
+    // Each paragraph boundary costs one additional blank line. Match
+    // tiny_pretty's default UTF-8 byte width when measuring overflow.
+    let overflow = |text: &str| -> usize {
+        text.lines()
+            .map(|line| line.len().saturating_sub(width))
+            .sum()
+    };
+    let cost = paragraphs.saturating_sub(1).saturating_mul(width);
+    let literal_overflow = overflow(value);
+    // Even perfect wrapping cannot beat the cost in this case.
+    if width == 0 || literal_overflow <= cost {
+        return None;
+    }
+
+    // Measure the candidate so long, unbreakable words get no credit for
+    // overflow that remains after wrapping.
+    let body = folded_body(value);
+    let wrapped = print(&body, options);
+    let saved = literal_overflow.saturating_sub(overflow(&wrapped));
+    (saved > cost).then_some(body)
 }
 
 fn format_quoted_scalar(

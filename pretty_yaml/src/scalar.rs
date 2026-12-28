@@ -1,6 +1,7 @@
 //! Decode scalar values and check whether changing their style is safe.
 
-use yaml_parser::{SyntaxKind, SyntaxToken};
+use rowan::ast::AstNode;
+use yaml_parser::{SyntaxKind, SyntaxToken, ast::BlockScalar};
 
 /// Accept plain text only when both YAML 1.1 and YAML 1.2 Core treat it
 /// as a string. Reject a superset of numeric and timestamp spellings:
@@ -76,6 +77,13 @@ pub(crate) fn can_render_as_plain(text: &str, in_flow: bool) -> bool {
 }
 
 pub(super) fn scalar_value(token: &SyntaxToken) -> Option<String> {
+    let value = decode_scalar(token)?;
+    // YAML resolves the folded value, not the physical source lines.
+    // For instance, a date and time can be on separate lines.
+    (token.kind() != SyntaxKind::PLAIN_SCALAR || resolves_to_string(&value)).then_some(value)
+}
+
+fn decode_scalar(token: &SyntaxToken) -> Option<String> {
     let raw = token.text();
     let value = match token.kind() {
         SyntaxKind::SINGLE_QUOTED_SCALAR => raw[1..raw.len() - 1].replace("''", "'"),
@@ -98,14 +106,14 @@ pub(super) fn scalar_value(token: &SyntaxToken) -> Option<String> {
             }
             value
         }
-        SyntaxKind::PLAIN_SCALAR if resolves_to_string(raw) => raw.to_owned(),
+        SyntaxKind::PLAIN_SCALAR => raw.to_owned(),
         _ => return None,
     };
     if !raw.contains('\n') {
         return Some(value);
     }
     // A single physical break folds to a space. Each empty line adds
-    // one newline instead. Keep manually wrapped single paragraphs as-is.
+    // one newline instead.
     if value.ends_with([' ', '\n']) {
         return None;
     }
@@ -126,7 +134,71 @@ pub(super) fn scalar_value(token: &SyntaxToken) -> Option<String> {
             result.push_str(line.trim_end_matches(' '));
         }
     }
-    result.contains('\n').then_some(result)
+    Some(result)
+}
+
+pub(super) fn block_scalar_value(scalar: &BlockScalar) -> Option<String> {
+    if scalar.indent_indicator().is_some()
+        || scalar
+            .syntax()
+            .children_with_tokens()
+            .any(|e| e.kind() == SyntaxKind::COMMENT)
+    {
+        return None;
+    }
+
+    // The text token starts at the header's line break. The parser keeps
+    // the final line break in the whitespace following the scalar.
+    let token = scalar.text()?;
+    let (_, text) = token.text().split_once('\n')?;
+    let first = text.lines().next()?;
+    let indent = &first[..first.len() - first.trim_start_matches(' ').len()];
+    if first.len() == indent.len() {
+        return None;
+    }
+    // The separator can contain whitespace-only content lines. Exclude
+    // indentation belonging to the next token, then decode all lines alike.
+    let separator = token.next_token();
+    let tail = match separator
+        .as_ref()
+        .filter(|t| t.kind() == SyntaxKind::WHITESPACE)
+    {
+        Some(ws) if ws.next_token().is_none() => ws.text(),
+        Some(ws) => ws.text().rfind('\n').map_or("", |i| &ws.text()[..=i]),
+        None => "",
+    };
+    let is_literal = scalar.bar().is_some();
+    let mut value = String::new();
+    let mut more_indented = false;
+    let mut blanks = 0;
+    for line in text.lines().chain(tail.lines().skip(1)) {
+        // Spaces up to the content indentation are structural on empty
+        // lines. Any additional whitespace belongs to the string.
+        if indent.starts_with(line) {
+            blanks += 1;
+            continue;
+        }
+        let line = line.strip_prefix(indent)?;
+        // Breaks next to more-indented text are literal even under '>'.
+        let more = line.starts_with([' ', '\t']);
+        if !value.is_empty() {
+            if is_literal || more || more_indented {
+                value.push('\n');
+            } else if blanks == 0 {
+                value.push(' ');
+            }
+            value.extend(std::iter::repeat_n('\n', blanks));
+        }
+        value.push_str(line);
+        more_indented = more;
+        blanks = 0;
+    }
+    match scalar.chomping_indicator() {
+        None => value.push('\n'),
+        Some(c) if c.plus().is_some() => value.extend(std::iter::repeat_n('\n', blanks + 1)),
+        _ => {}
+    }
+    Some(value)
 }
 
 #[cfg(test)]

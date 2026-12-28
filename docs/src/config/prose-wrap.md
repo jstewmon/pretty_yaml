@@ -6,7 +6,7 @@ Possible values:
 
 - `"preserve"`: Don't change how prose is wrapped.
 - `"always"`: Wrap plain scalars if they exceed the print width.
-- `"block"`: Use folded blocks for long prose and literal blocks for multiline strings whose lines fit.
+- `"block"`: Reformat eligible strings as inline, folded or literal scalars based on their value and the available width.
 
 Default value is `"preserve"`.
 
@@ -26,14 +26,8 @@ description: Lorem ipsum dolor sit amet, consectetur adipiscing elit. Donec ac
 
 ## Example for `"block"`
 
-With a print width of 32, this input
-
-```yaml
-description: "The quick brown fox jumps over the lazy dog."
-address: "First line\nSecond line"
-```
-
-becomes
+With `printWidth` set to 32, the formatter wraps the description and keeps
+the two lines of the address together.
 
 ```yaml
 description: >-
@@ -44,20 +38,37 @@ address: |-
   Second line
 ```
 
-The formatter considers the whole line, including the key and indentation.
-It wraps at single spaces and leaves long words intact.
-Multiline strings use a literal block if every content line fits.
-Otherwise a folded block wraps the long lines and inserts an empty line
-for each newline in the value. Lines with extra indentation or repeated
-spaces stay literal. The formatter selects strip, clip or keep chomping for zero,
-one or multiple trailing newlines, respectively.
-A source line break within a quoted string can represent a space.
-Manual wrapping within a single paragraph stays in place.
+The formatter measures the whole line, including the key and indentation.
+It wraps at single spaces and leaves long words intact. If you increase
+the print width, a folded block can fit on one line again.
+[quoteStyle](./quote-style.md) controls whether that line uses quotes.
 
-Conversion applies to plain prose that reads as a string under both YAML 1.1
-and YAML 1.2 Core, and to quoted strings
-in block mapping values and block sequence items. Keys, flow collections,
-existing blocks, tagged or anchored values, and values with inline comments
-keep their scalar style under this option.
-The formatter skips conversion for unsupported escapes, repeated spaces in
-single-line prose and leading or trailing whitespace that could be lost.
+Adjacent lines of text stay together in a literal block, even if a line
+exceeds the print width. Paragraphs separated by blank lines can fold
+when wrapping saves enough space to justify the extra blank lines.
+
+The formatter chooses the chomping indicator from the decoded value.
+
+| Trailing newlines | Literal | Folded |
+| --- | --- | --- |
+| None | `\|-` | `>-` |
+| One | `\|` | `>` |
+| Two or more | `\|+` | `>+` |
+
+For example, `"first\nsecond\n\n"` becomes a literal block with `|+`.
+If a paragraph with the same ending wraps at the configured width, it
+uses `>+`. Reformatting preserves the number of trailing newlines.
+
+## Where block wrapping applies
+
+Use this mode for values in block mappings and items in block sequences.
+It handles plain and quoted strings as well as existing blocks. Plain
+values must read as strings in both YAML 1.1 and YAML 1.2 Core.
+
+Keys, flow collections, root scalars, tags, anchors and inline comments
+are excluded. Blocks with explicit indentation or header comments retain
+their style. Significant whitespace, unsupported escapes and a missing
+final line break can also prevent conversion.
+
+Use the [ignore directive](./ignore-comment-directive.md) to keep an
+entry’s manual wrapping.

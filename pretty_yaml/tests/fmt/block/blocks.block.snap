@@ -31,22 +31,19 @@ clip: |
 paragraphs: |-
   first line
   second
-manual: a manually
-  wrapped sentence
+manual: >-
+  a manually wrapped
+  sentence
 existing: >-
-  this line is already in a block
-long: >-
+  this line is already
+  in a block
+long: |-
   first line
+  second line with too many words to fit
+two: |
+  one long line with many words
 
-  second line with too
-  many words to fit
-two: >
-  one long line with
-  many words
-
-
-  another long line with
-  more words
+  another long line with more words
 # pretty-yaml-ignore
 untouched: "one long line with many words\nsecond line"
 below:
