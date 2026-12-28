@@ -128,36 +128,42 @@ impl DocGen for BlockMapValue {
 impl DocGen for BlockScalar {
     fn doc(&self, ctx: &Ctx) -> Doc<'static> {
         let node = self.syntax();
-        Doc::list(
+        let mut result = Doc::list(
             node.children_with_tokens()
                 .map(|element| match element {
                     SyntaxElement::Token(token) => match token.kind() {
                         SyntaxKind::WHITESPACE => Doc::nil(),
                         SyntaxKind::COMMENT => Doc::space().append(format_comment(&token, ctx)),
                         SyntaxKind::BLOCK_SCALAR_TEXT => {
+                            let tail = block_tail(&token);
+                            let preserve = tail.is_some();
                             let text = token.text();
+                            let tail = tail.as_deref().unwrap_or_default();
                             if self
                                 .syntax()
                                 .children_with_tokens()
                                 .any(|element| element.kind() == SyntaxKind::INDENT_INDICATOR)
                             {
                                 let mut docs = Vec::with_capacity(2);
-                                reflow(token.text(), &mut docs);
+                                reflow(text, &mut docs);
+                                reflow(tail, &mut docs);
                                 return Doc::list(docs);
                             }
-                            let space_len = text.find(|c: char| !c.is_ascii_whitespace()).map(
-                                |first_contentful| {
+                            let space_len = text
+                                .find(|c: char| !c.is_ascii_whitespace() || (preserve && c == '\t'))
+                                .map(|first_contentful| {
                                     let first_linebreak = text[..first_contentful].rfind('\n');
                                     if let Some(first_linbreak) = first_linebreak {
                                         (first_contentful - first_linbreak).saturating_sub(1)
                                     } else {
                                         first_contentful
                                     }
-                                },
-                            );
+                                });
                             if let Some(space_len) = space_len {
                                 let lines = text.lines().map(|s| {
-                                    if s.trim().is_empty() {
+                                    if preserve {
+                                        s.get(space_len..).unwrap_or_default().to_owned()
+                                    } else if s.trim().is_empty() {
                                         String::new()
                                     } else if ctx.options.trim_trailing_whitespaces {
                                         s[space_len..].trim_end().to_owned()
@@ -167,6 +173,7 @@ impl DocGen for BlockScalar {
                                 });
                                 let mut docs = vec![];
                                 intersperse_lines(&mut docs, lines, ProseWrap::Preserve, ctx);
+                                format_block_tail(tail, space_len, &mut docs);
                                 if node
                                     .parent()
                                     .and_then(|parent| parent.parent())
@@ -187,7 +194,21 @@ impl DocGen for BlockScalar {
                     SyntaxElement::Node(node) => Doc::text(node.to_string()),
                 })
                 .collect(),
-        )
+        );
+        // An empty keep block has no text token. Its value follows the header.
+        if self.text().is_none()
+            && let Some(last) = node.last_token()
+            && let Some(tail) = block_tail(&last)
+        {
+            let mut docs = vec![result];
+            if self.indent_indicator().is_some() {
+                reflow(&tail, &mut docs);
+            } else {
+                docs.extend(tail.lines().skip(1).map(|_| Doc::empty_line()));
+            }
+            result = Doc::list(docs);
+        }
+        result
     }
 }
 
@@ -283,27 +304,25 @@ impl DocGen for Document {
                     SyntaxKind::COMMENT => {
                         docs.push(format_comment(&token, ctx));
                     }
-                    SyntaxKind::WHITESPACE => {
-                        match token.text().chars().filter(|c| *c == '\n').count() {
-                            0 => {
-                                if children
-                                    .peek()
-                                    .is_some_and(|element| element.kind() == SyntaxKind::COMMENT)
-                                {
-                                    docs.push(Doc::space());
-                                } else {
-                                    docs.push(Doc::hard_line());
-                                }
-                            }
-                            1 => {
-                                docs.push(Doc::hard_line());
-                            }
-                            _ => {
-                                docs.push(Doc::empty_line());
+                    SyntaxKind::WHITESPACE => match separator_breaks(&token) {
+                        0 => {
+                            if children
+                                .peek()
+                                .is_some_and(|element| element.kind() == SyntaxKind::COMMENT)
+                            {
+                                docs.push(Doc::space());
+                            } else {
                                 docs.push(Doc::hard_line());
                             }
                         }
-                    }
+                        1 => {
+                            docs.push(Doc::hard_line());
+                        }
+                        _ => {
+                            docs.push(Doc::empty_line());
+                            docs.push(Doc::hard_line());
+                        }
+                    },
                     SyntaxKind::DIRECTIVES_END => {
                         docs.push(Doc::text("---"));
                     }
@@ -575,7 +594,20 @@ impl DocGen for ReservedDirective {
 impl DocGen for Root {
     fn doc(&self, ctx: &Ctx) -> Doc<'static> {
         let mut docs = format_line_break_separated_list::<_, Document, true>(self, ctx);
-        docs.push(Doc::hard_line());
+        let preserve_eof = self
+            .syntax()
+            .last_token()
+            .and_then(|token| {
+                if token.kind() == SyntaxKind::WHITESPACE {
+                    token.prev_token()
+                } else {
+                    Some(token)
+                }
+            })
+            .is_some_and(|token| preserve_block_ending(&token));
+        if !preserve_eof {
+            docs.push(Doc::hard_line());
+        }
         Doc::list(docs)
     }
 }
@@ -1090,6 +1122,11 @@ where
             SyntaxElement::Node(node) => {
                 if should_ignore(&node, ctx) {
                     reflow(&node.to_string(), &mut docs);
+                    if let Some(last) = node.last_token()
+                        && let Some(tail) = block_tail(&last)
+                    {
+                        reflow(&tail, &mut docs);
+                    }
                 } else if let Some(item) = Item::cast(node) {
                     docs.push(item.doc(ctx));
                 }
@@ -1101,7 +1138,7 @@ where
                 SyntaxKind::WHITESPACE
                     if !SKIP_SIDE_WS || token.index() > 0 && children.peek().is_some() =>
                 {
-                    match token.text().chars().filter(|c| *c == '\n').count() {
+                    match separator_breaks(&token) {
                         0 => {
                             if prev_kind == SyntaxKind::COMMENT {
                                 docs.push(Doc::hard_line());
@@ -1351,6 +1388,86 @@ fn intersperse_lines(
             docs.push(Doc::text(line));
         }
     }
+}
+
+fn keeps_breaks(token: &SyntaxToken) -> bool {
+    match token.kind() {
+        SyntaxKind::BLOCK_SCALAR_TEXT
+        | SyntaxKind::COMMENT
+        | SyntaxKind::INDENT_INDICATOR
+        | SyntaxKind::PLUS => token
+            .parent_ancestors()
+            .find_map(BlockScalar::cast)
+            .and_then(|scalar| scalar.chomping_indicator())
+            .is_some_and(|c| c.plus().is_some()),
+        _ => false,
+    }
+}
+
+// Keep blocks print all but the final break themselves. The enclosing
+// collection or document supplies that break and the next item's indent.
+fn separator_breaks(ws: &SyntaxToken) -> usize {
+    let breaks = ws.text().matches('\n').count();
+    if breaks > 1 && ws.prev_token().is_some_and(|t| keeps_breaks(&t)) {
+        1
+    } else {
+        breaks
+    }
+}
+
+fn block_tail(token: &SyntaxToken) -> Option<String> {
+    if preserve_block_ending(token) {
+        return Some(
+            token
+                .next_token()
+                .map_or_else(String::new, |ws| ws.text().to_owned()),
+        );
+    }
+    if !keeps_breaks(token) {
+        return None;
+    }
+    let ws = token
+        .next_token()
+        .filter(|t| t.kind() == SyntaxKind::WHITESPACE)?;
+    let end = ws.text().rfind('\n')?;
+    Some(ws.text()[..=end].to_owned())
+}
+
+fn format_block_tail(tail: &str, indent: usize, docs: &mut Vec<Doc<'static>>) {
+    let mut lines = tail.lines().skip(1).peekable();
+    while let Some(line) = lines.next() {
+        let content = line.get(indent..).unwrap_or_default();
+        // Retain the indentation of an unterminated final line.
+        if content.is_empty() && (lines.peek().is_some() || tail.ends_with('\n')) {
+            docs.push(Doc::empty_line());
+        } else {
+            docs.push(Doc::hard_line());
+            docs.push(Doc::text(content.to_owned()));
+        }
+    }
+}
+
+// The parser puts whitespace-only lines after the last content line in
+// a separate token. Appending a newline can change a clipped or kept value.
+fn preserve_block_ending(token: &SyntaxToken) -> bool {
+    if token.kind() != SyntaxKind::BLOCK_SCALAR_TEXT || token.text().is_empty() {
+        return false;
+    }
+    if let Some(ws) = token.next_token() {
+        return ws.kind() == SyntaxKind::WHITESPACE
+            && !ws.text().ends_with('\n')
+            && ws.next_token().is_none();
+    }
+    // Even strip mode must retain spaces on the last content line.
+    token.text().ends_with([' ', '\t'])
+        || token
+            .parent()
+            .and_then(BlockScalar::cast)
+            .is_some_and(|scalar| {
+                scalar
+                    .chomping_indicator()
+                    .is_none_or(|c| c.minus().is_none())
+            })
 }
 
 fn reflow(text: &str, docs: &mut Vec<Doc<'static>>) {

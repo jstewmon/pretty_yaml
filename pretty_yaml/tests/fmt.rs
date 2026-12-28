@@ -72,3 +72,75 @@ fn build_settings(path: &Path) -> Settings {
     settings.remove_info();
     settings
 }
+
+#[test]
+fn block_scalar_at_eof() {
+    let options = FormatOptions::default();
+    for header in ["|", ">", "|+", ">+", "|2", ">2 # comment"] {
+        for ending in ["", "\n"] {
+            let input = format!("value: {header}\n  hello{ending}");
+            assert_eq!(format_text(&input, &options).unwrap(), input);
+        }
+    }
+    for input in ["value: |-\n  hello", "value: >-\n  hello", "value: hello"] {
+        assert_eq!(format_text(input, &options).unwrap(), format!("{input}\n"));
+    }
+}
+
+#[test]
+fn unterminated_block_preserves_significant_spaces() {
+    let options = FormatOptions::default();
+    for header in ["|", ">", "|+", ">+", "|-", ">-", "|2", ">2 # comment"] {
+        for ending in ["  ", "\n    ", "\n\n    ", "  \n    ", "  \n  "] {
+            let input = format!("value: {header}\n  hello{ending}");
+            let output = format_text(&input, &options).unwrap();
+            assert_eq!(output, input);
+            assert_eq!(format_text(&output, &options).unwrap(), output);
+        }
+    }
+    let ignored = "# pretty-yaml-ignore\nvalue: |\n  hello\n    ";
+    assert_eq!(format_text(ignored, &options).unwrap(), ignored);
+
+    // The two spaces beyond the original indentation belong to the value.
+    let input = "outer:\n    value: |\n        hello\n          ";
+    let expected = "outer:\n  value: |\n    hello\n      ";
+    assert_eq!(format_text(input, &options).unwrap(), expected);
+}
+
+#[test]
+fn keep_chomping_preserves_trailing_breaks() {
+    let options = FormatOptions::default();
+    for header in ["|+", ">+", "|2+", ">+2 # note"] {
+        for breaks in ["\n", "\n\n", "\n\n\n", "\n    \n\n"] {
+            for next in [
+                "",
+                "next: value\n",
+                "# comment\n",
+                "...\n",
+                "---\nnext: value\n",
+            ] {
+                let input = format!("key: {header}\n  text{breaks}{next}");
+                assert_eq!(format_text(&input, &options).unwrap(), input);
+            }
+        }
+    }
+    for input in [
+        "key: |+\n\n\n",
+        "key: >+\n\n\nnext: value\n",
+        "# pretty-yaml-ignore\nkey: |+\n  text\n\n\n",
+        "outer:\n  - >+\n    text\n\n\n  - next\n",
+    ] {
+        assert_eq!(format_text(input, &options).unwrap(), input);
+    }
+}
+
+// This spec example contains significant trailing spaces, which the
+// snapshot harness rejects. Assert the exact content after reindentation.
+#[test]
+fn keep_chomping_preserves_indented_trailing_lines() {
+    let input = "--- |+\n ab\n \n  \n...\n";
+    let expected = "---\n|+\n  ab\n\n   \n...\n";
+    let options = FormatOptions::default();
+    assert_eq!(format_text(input, &options).unwrap(), expected);
+    assert_eq!(format_text(expected, &options).unwrap(), expected);
+}
