@@ -12,6 +12,7 @@ fn all(sort: KeySort) -> KeyOrderRule {
     KeyOrderRule {
         selector: KeySelector::Path(vec![KeyPathSegment::Name("**".into())]),
         order: vec![],
+        comments: KeyComments::Pin,
         sort,
     }
 }
@@ -47,6 +48,7 @@ fn case_order_and_stable_ties() {
 fn root_only_with_pinned_keys() {
     let rule = KeyOrderRule {
         selector: KeySelector::Path(vec![]),
+        comments: KeyComments::Pin,
         order: vec!["missing".into(), "zulu".into()],
         sort: KeySort::CaseSensitive,
     };
@@ -135,4 +137,110 @@ fn explicit_scalar_keys_sort_before_the_printer_simplifies_them() {
         "sea: green\nsky: blue\n",
         vec![all(KeySort::CaseSensitive)],
     );
+}
+
+fn attach() -> KeyOrderRule {
+    KeyOrderRule {
+        comments: KeyComments::Attach,
+        ..all(KeySort::CaseSensitive)
+    }
+}
+
+#[test]
+fn leading_comments_follow_keys_only_on_request() {
+    let input = "b: 1\n# about c\n# more\nc: 2\na: 3\n";
+    check(input, input, vec![all(KeySort::CaseSensitive)]);
+    check(
+        input,
+        "a: 3\nb: 1\n# about c\n# more\nc: 2\n",
+        vec![attach()],
+    );
+    check(
+        "# about z\nz: 1\na: 2\n",
+        "a: 2\n# about z\nz: 1\n",
+        vec![attach()],
+    );
+    check(
+        "m:\n  # about z\n  z: 1\n  a: 2\n",
+        "m:\n  a: 2\n  # about z\n  z: 1\n",
+        vec![attach()],
+    );
+}
+
+#[test]
+fn detached_headers_and_ignore_directives_stay_put() {
+    for rule in [all(KeySort::CaseSensitive), attach()] {
+        check(
+            "# generated\n\nz: 1\nb: 2\na: 3\n",
+            "# generated\n\na: 3\nb: 2\nz: 1\n",
+            vec![rule],
+        );
+    }
+    check(
+        "# generated\nz: 1\nb: 2\na: 3\n",
+        "# generated\nz: 1\na: 3\nb: 2\n",
+        vec![all(KeySort::CaseSensitive)],
+    );
+    let detached = "z: 1\n# section\n\nb: 2\na: 3\n";
+    check(detached, detached, vec![attach()]);
+    check(
+        "z: 1\n# pretty-yaml-ignore\nb:   [1,2]\nd: 4\na: 3\n",
+        "z: 1\n# pretty-yaml-ignore\nb:   [1,2]\na: 3\nd: 4\n",
+        vec![attach()],
+    );
+}
+
+#[test]
+fn block_scalars_and_references_only_protect_sensitive_entries() {
+    let eof = "z: 1\na: |\n  text";
+    check(eof, eof, vec![all(KeySort::CaseSensitive)]);
+    check(
+        "zeta:\n  inner:\n    note: |\n      text\nalpha: 1\n",
+        "alpha: 1\nzeta:\n  inner:\n    note: |\n      text\n",
+        vec![all(KeySort::CaseSensitive)],
+    );
+    check(
+        "z: 1\nb: 2\nkeep: |+\n  text\n\nd: 4\na: 3\n",
+        "b: 2\nz: 1\nkeep: |+\n  text\n\na: 3\nd: 4\n",
+        vec![all(KeySort::CaseSensitive)],
+    );
+    check(
+        "z: 1\nb: 2\nref: &base 3\nuse: *base\nd: 4\na: 3\n",
+        "b: 2\nz: 1\nref: &base 3\nuse: *base\na: 3\nd: 4\n",
+        vec![all(KeySort::CaseSensitive)],
+    );
+}
+
+#[test]
+fn comment_after_indentless_sequence_belongs_to_the_next_key() {
+    let input =
+        "m:\n  zeta: 1\n  yank:\n  - x\n  # about beta\n  beta: 1\n  delta: 2\n  alpha: 3\n";
+    for (rule, expected) in [
+        (
+            all(KeySort::CaseSensitive),
+            "m:\n  yank:\n  - x\n  zeta: 1\n  # about beta\n  beta: 1\n  alpha: 3\n  delta: 2\n",
+        ),
+        (
+            attach(),
+            "m:\n  alpha: 3\n  # about beta\n  beta: 1\n  delta: 2\n  yank:\n  - x\n  zeta: 1\n",
+        ),
+    ] {
+        for indent in [true, false] {
+            let mut options = FormatOptions::default();
+            options.language.indent_block_sequence_in_map = indent;
+            options.language.key_order = vec![rule.clone()];
+            let expected = if indent {
+                expected.replace("  - x", "    - x")
+            } else {
+                expected.to_owned()
+            };
+            for source in [
+                input.to_owned(),
+                input.replace("  - x", "    - x"),
+                expected.clone(),
+            ] {
+                assert_eq!(format_text(&source, &options).unwrap(), expected);
+            }
+        }
+    }
 }

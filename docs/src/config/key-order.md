@@ -66,9 +66,37 @@ For input keys `beta, Apple, apple, Beta`, the available modes produce these ord
 
 `caseSensitive` uses Unicode scalar order. The other three sorting modes compare Unicode lowercase strings. Equal lowercase strings retain their relative order in `caseInsensitive`. For ties, `upperFirst` uses the original strings in ascending scalar order and `lowerFirst` uses descending order. These comparisons are locale independent.
 
+## Comments
+
+Each rule accepts `comments`. The default, `"pin"`, keeps entries with leading comments in place and sorts each side independently. Use `"attach"` to move an adjacent run of full-line comments with the key at the same indentation.
+
+```json
+{ "keyOrder": [{ "path": ["**"], "sort": "caseSensitive", "comments": "attach" }] }
+```
+
+For example, given this mapping
+
+```yaml
+zeta: 1
+# About beta
+beta: 2
+alpha: 3
+```
+
+the rule produces
+
+```yaml
+alpha: 3
+# About beta
+beta: 2
+zeta: 1
+```
+
+A blank line between a document header and the first key keeps the header at the top and lets the keys sort in either mode. Elsewhere, detached comments and blank lines separate groups. A comment aligned with the mapping keys after an unindented sequence belongs to the following key.
+
 ## Scope
 
-- Sequence items and flow mappings retain their order. Blank lines separate groups. Ignored entries and entries with leading comments stay fixed and separate groups. Inline comments move with their entries unless the parser attaches the comment outside the mapping, in which case the entry stays fixed.
+- Sequence items and flow mappings retain their order. Ignored entries stay fixed and separate groups. Inline comments move with their entries unless the parser attaches the comment outside the mapping, in which case the entry stays fixed.
 - Mappings with duplicate, complex, ambiguous or non-string keys, merge keys, multiline keys or double-quoted keys with escapes retain their order. Paths through unsupported keys are skipped.
-- The formatter skips mappings containing anchors, aliases, tags or block scalars, and mappings inside tagged or anchored blocks. This avoids changing reference resolution and block endings. Independent eligible children can still match.
+- Entries containing anchors, aliases or tags stay fixed and separate groups. Mappings inside anchored or tagged blocks retain their order. Ordinary block scalars can move. Entries ending in a keep-chomped or unterminated block stay fixed to protect their trailing whitespace.
 - An invalid rule disables the entire rule list in dprint and reports a diagnostic. This prevents a broad fallback from overriding a malformed exception.

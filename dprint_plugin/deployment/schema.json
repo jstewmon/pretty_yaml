@@ -42,6 +42,12 @@
             "uniqueItems": true,
             "items": { "type": "string" }
           },
+          "comments": {
+            "description": "Pin entries with leading comments or move adjacent comments with their key.",
+            "type": "string",
+            "enum": ["pin", "attach"],
+            "default": "pin"
+          },
           "sort": {
             "type": "string",
             "enum": ["preserve", "caseSensitive", "caseInsensitive", "upperFirst", "lowerFirst"],

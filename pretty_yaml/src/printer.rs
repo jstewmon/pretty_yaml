@@ -583,7 +583,16 @@ impl DocGen for ReservedDirective {
 impl DocGen for Root {
     fn doc(&self, ctx: &Ctx) -> Doc<'static> {
         let mut docs = format_line_break_separated_list::<_, Document, true>(self, ctx);
-        docs.push(Doc::hard_line());
+        // An unterminated block stays pinned. Adding a newline here would
+        // change its value and make it movable on the next formatting pass.
+        if ctx.options.key_order.is_empty()
+            || !self
+                .syntax()
+                .last_token()
+                .is_some_and(|t| t.kind() == SyntaxKind::BLOCK_SCALAR_TEXT && !t.text().is_empty())
+        {
+            docs.push(Doc::hard_line());
+        }
         Doc::list(docs)
     }
 }

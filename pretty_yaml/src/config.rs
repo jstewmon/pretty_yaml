@@ -195,6 +195,7 @@ pub struct KeyOrderRule {
     pub selector: KeySelector,
     pub order: Vec<String>,
     pub sort: KeySort,
+    pub comments: KeyComments,
 }
 
 #[derive(Clone, Debug)]
@@ -234,6 +235,18 @@ pub enum KeySort {
     LowerFirst,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "config_serde",
+    derive(Serialize, Deserialize),
+    serde(rename_all = "camelCase")
+)]
+pub enum KeyComments {
+    #[default]
+    Pin,
+    Attach,
+}
+
 #[cfg(feature = "config_serde")]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -246,6 +259,8 @@ struct RawKeyOrderRule {
     order: Option<Vec<String>>,
     #[serde(default, deserialize_with = "present")]
     sort: Option<KeySort>,
+    #[serde(default)]
+    comments: KeyComments,
 }
 
 // A missing field may use its default. An explicit null is a configuration error.
@@ -278,6 +293,7 @@ impl TryFrom<RawKeyOrderRule> for KeyOrderRule {
             selector,
             order,
             sort: raw.sort.unwrap_or_default(),
+            comments: raw.comments,
         })
     }
 }
