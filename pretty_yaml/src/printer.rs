@@ -19,6 +19,7 @@ pub(super) enum ValueIndent {
 pub(super) struct Ctx<'a> {
     pub print_options: PrintOptions,
     pub value_indent: ValueIndent,
+    pub index: &'a crate::key_order::Index,
     pub indent_width: usize,
     pub options: &'a LanguageOptions,
 }
