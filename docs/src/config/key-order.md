@@ -54,6 +54,8 @@ The first matching rule wins. Each rule requires exactly one selector and at lea
 
 `order` lists keys to place first. Missing keys have no effect. Selectors and listed names always match case-sensitive string values. `sort` applies to the remaining keys, or all keys if `order` is omitted.
 
+Multiword sort modes also accept kebab-case spellings such as `case-sensitive`.
+
 For input keys `beta, Apple, apple, Beta`, the available modes produce these orders.
 
 | `sort` | Result |

@@ -9,7 +9,7 @@ use tiny_pretty::Doc;
 use yaml_parser::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, YamlLanguage, ast::*};
 
 pub(super) struct Ctx<'a> {
-    pub index: &'a crate::key_order::Index,
+    pub key_order_index: &'a crate::key_order::Index,
     pub indent_width: usize,
     pub options: &'a LanguageOptions,
 }
@@ -94,13 +94,14 @@ impl DocGen for BlockMap {
         if !ctx.options.key_order.is_empty()
             && let Some(children) = crate::key_order::ordered_children(self, ctx)
         {
-            return Doc::list(format_entries::<BlockMapEntry, false>(
+            return Doc::list(format_line_break_separated_list::<BlockMapEntry, false>(
                 children.into_iter(),
                 ctx,
             ));
         }
-        Doc::list(format_line_break_separated_list::<_, BlockMapEntry, false>(
-            self, ctx,
+        Doc::list(format_line_break_separated_list::<BlockMapEntry, false>(
+            self.syntax().children_with_tokens(),
+            ctx,
         ))
     }
 }
@@ -202,8 +203,9 @@ impl DocGen for BlockScalar {
 
 impl DocGen for BlockSeq {
     fn doc(&self, ctx: &Ctx) -> Doc<'static> {
-        Doc::list(format_line_break_separated_list::<_, BlockSeqEntry, false>(
-            self, ctx,
+        Doc::list(format_line_break_separated_list::<BlockSeqEntry, false>(
+            self.syntax().children_with_tokens(),
+            ctx,
         ))
     }
 }
@@ -583,15 +585,11 @@ impl DocGen for ReservedDirective {
 
 impl DocGen for Root {
     fn doc(&self, ctx: &Ctx) -> Doc<'static> {
-        let mut docs = format_line_break_separated_list::<_, Document, true>(self, ctx);
-        // An unterminated block stays pinned. Adding a newline here would
-        // change its value and make it movable on the next formatting pass.
-        if ctx.options.key_order.is_empty()
-            || !self
-                .syntax()
-                .last_token()
-                .is_some_and(|t| t.kind() == SyntaxKind::BLOCK_SCALAR_TEXT && !t.text().is_empty())
-        {
+        let mut docs = format_line_break_separated_list::<Document, true>(
+            self.syntax().children_with_tokens(),
+            ctx,
+        );
+        if !crate::key_order::preserve_block_ending(self, ctx) {
             docs.push(Doc::hard_line());
         }
         Doc::list(docs)
@@ -1090,18 +1088,7 @@ where
     Doc::list(docs)
 }
 
-fn format_line_break_separated_list<N, Item, const SKIP_SIDE_WS: bool>(
-    node: &N,
-    ctx: &Ctx,
-) -> Vec<Doc<'static>>
-where
-    N: AstNode<Language = YamlLanguage>,
-    Item: AstNode<Language = YamlLanguage> + DocGen,
-{
-    format_entries::<Item, SKIP_SIDE_WS>(node.syntax().children_with_tokens(), ctx)
-}
-
-fn format_entries<Item, const SKIP_SIDE_WS: bool>(
+fn format_line_break_separated_list<Item, const SKIP_SIDE_WS: bool>(
     children: impl Iterator<Item = SyntaxElement>,
     ctx: &Ctx,
 ) -> Vec<Doc<'static>>
@@ -1401,15 +1388,20 @@ pub(super) fn should_ignore(node: &SyntaxNode, ctx: &Ctx) -> bool {
                 .and_then(|parent| parent.prev_sibling_or_token())
                 .and_then(|parent| parent.prev_sibling_or_token())
         })
-        .as_ref()
-        .and_then(|element| match element {
-            SyntaxElement::Token(token) if token.kind() == SyntaxKind::COMMENT => {
-                token.text().strip_prefix('#').and_then(|s| {
-                    s.trim_start()
-                        .strip_prefix(&ctx.options.ignore_comment_directive)
-                })
-            }
-            _ => None,
-        })
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_whitespace()))
+        .and_then(SyntaxElement::into_token)
+        .is_some_and(|token| is_ignore_comment(&token, ctx))
+}
+
+pub(super) fn is_ignore_comment(token: &SyntaxToken, ctx: &Ctx) -> bool {
+    token.kind() == SyntaxKind::COMMENT
+        && token
+            .text()
+            .strip_prefix('#')
+            .and_then(|s| {
+                s.trim_start()
+                    .strip_prefix(&ctx.options.ignore_comment_directive)
+            })
+            .is_some_and(|rest| {
+                rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_whitespace())
+            })
 }

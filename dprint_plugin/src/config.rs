@@ -200,6 +200,23 @@ mod tests {
     }
 
     #[test]
+    fn sort_names_accept_both_spellings() {
+        for (camel, kebab) in [
+            ("caseSensitive", "case-sensitive"),
+            ("caseInsensitive", "case-insensitive"),
+            ("upperFirst", "upper-first"),
+            ("lowerFirst", "lower-first"),
+        ] {
+            let sort: KeySort = serde_json::from_value(json!(camel)).unwrap();
+            assert_eq!(serde_json::to_value(sort).unwrap(), kebab);
+            assert_eq!(
+                serde_json::from_value::<KeySort>(json!(kebab)).unwrap(),
+                sort
+            );
+        }
+    }
+
+    #[test]
     fn invalid_exception_disables_fallback() {
         for invalid in [
             json!({"key":"foo","path":[],"order":[]}),

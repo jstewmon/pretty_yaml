@@ -1,6 +1,6 @@
 use crate::{
     config::{KeyComments, KeyOrderRule, KeyPathSegment, KeySelector, KeySort},
-    printer::{Ctx, should_ignore},
+    printer::{Ctx, is_ignore_comment, should_ignore},
 };
 use rowan::{
     GreenNode, GreenNodeData, GreenToken, Language, NodeOrToken, TextRange, TextSize, ast::AstNode,
@@ -11,9 +11,7 @@ use std::{
     ops::Range,
 };
 use yaml_parser::{
-    SyntaxElement,
-    SyntaxKind::*,
-    SyntaxNode, SyntaxToken, YamlLanguage,
+    SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, YamlLanguage,
     ast::{BlockMap, BlockMapEntry, BlockScalar, Root},
 };
 
@@ -63,13 +61,13 @@ fn key_name(entry: &BlockMapEntry) -> Option<String> {
         return None;
     }
     match token.kind() {
-        PLAIN_SCALAR if resolves_to_string(text) => Some(text.to_owned()),
-        SINGLE_QUOTED_SCALAR => Some(
+        SyntaxKind::PLAIN_SCALAR if resolves_to_string(text) => Some(text.to_owned()),
+        SyntaxKind::SINGLE_QUOTED_SCALAR => Some(
             text.strip_prefix('\'')?
                 .strip_suffix('\'')?
                 .replace("''", "'"),
         ),
-        DOUBLE_QUOTED_SCALAR if !text.contains('\\') => {
+        SyntaxKind::DOUBLE_QUOTED_SCALAR if !text.contains('\\') => {
             Some(text.strip_prefix('"')?.strip_suffix('"')?.to_owned())
         }
         _ => None,
@@ -105,10 +103,14 @@ fn mapping_path(map: &BlockMap) -> Option<Vec<Step>> {
     let mut path = Vec::new();
     for node in map.syntax().ancestors() {
         match node.kind() {
-            BLOCK_MAP_ENTRY => path.push(Step::Key(key_name(&BlockMapEntry::cast(node)?)?)),
-            BLOCK_SEQ_ENTRY => path.push(Step::Item),
-            BLOCK_MAP_KEY => return None,
-            BLOCK if node.children().any(|n| n.kind() == PROPERTIES) => return None,
+            SyntaxKind::BLOCK_MAP_ENTRY => {
+                path.push(Step::Key(key_name(&BlockMapEntry::cast(node)?)?))
+            }
+            SyntaxKind::BLOCK_SEQ_ENTRY => path.push(Step::Item),
+            SyntaxKind::BLOCK_MAP_KEY => return None,
+            SyntaxKind::BLOCK if node.children().any(|n| n.kind() == SyntaxKind::PROPERTIES) => {
+                return None;
+            }
             _ => {}
         }
     }
@@ -136,7 +138,6 @@ pub(super) struct Index {
     // Token positions on either side of comments, including comments
     // stored outside a mapping by the parser.
     adjacent: Vec<TextSize>,
-    previous: Option<TextSize>,
     references: Vec<TextSize>,
     blocks: Vec<TextSize>,
 }
@@ -144,27 +145,36 @@ pub(super) struct Index {
 impl Index {
     pub(super) fn new(root: &Root) -> Self {
         let mut index = Self::default();
-        index.scan(&root.syntax().green(), root.syntax().text_range().start());
+        index.scan(
+            &root.syntax().green(),
+            root.syntax().text_range().start(),
+            &mut None,
+        );
         index
     }
 
-    fn scan(&mut self, node: &GreenNodeData, mut offset: TextSize) {
+    fn scan(
+        &mut self,
+        node: &GreenNodeData,
+        mut offset: TextSize,
+        previous: &mut Option<TextSize>,
+    ) {
         for child in node.children() {
             match YamlLanguage::kind_from_raw(child.kind()) {
-                COMMENT => self.comments.push(offset),
-                PROPERTIES | ALIAS => self.references.push(offset),
-                BLOCK_SCALAR => self.blocks.push(offset),
+                SyntaxKind::COMMENT => self.comments.push(offset),
+                SyntaxKind::PROPERTIES | SyntaxKind::ALIAS => self.references.push(offset),
+                SyntaxKind::BLOCK_SCALAR => self.blocks.push(offset),
                 _ => {}
             }
             if let Some(inner) = child.as_node() {
-                self.scan(inner, offset);
-            } else if child.kind() == COMMENT.into() {
-                self.adjacent.extend(self.previous.take());
-            } else if child.kind() != WHITESPACE.into() {
-                if self.previous.is_none() && !self.comments.is_empty() {
+                self.scan(inner, offset, previous);
+            } else if child.kind() == SyntaxKind::COMMENT.into() {
+                self.adjacent.extend(previous.take());
+            } else if child.kind() != SyntaxKind::WHITESPACE.into() {
+                if previous.is_none() && !self.comments.is_empty() {
                     self.adjacent.push(offset);
                 }
-                self.previous = Some(offset);
+                *previous = Some(offset);
             }
             offset += child.text_len();
         }
@@ -198,14 +208,19 @@ impl Edits {
             }
             self.nodes.insert(ancestor, Vec::new());
         }
-        self.nodes.get_mut(node).unwrap().push(edit);
+        self.nodes
+            .get_mut(node)
+            .expect("expected an edit list for the affected node")
+            .push(edit);
     }
 
     fn move_run(&mut self, target: &SyntaxNode, pos: usize, mut run: Vec<SyntaxToken>) {
         let Some(first) = run.last() else { return };
         let start = first.index();
         self.add(
-            &first.parent().unwrap(),
+            &first
+                .parent()
+                .expect("expected a parent for comment trivia"),
             Edit {
                 range: start..start + run.len(),
                 tokens: vec![],
@@ -230,8 +245,7 @@ impl Edits {
         let mut edits = edits.into_iter().peekable();
         let mut skip_to = 0;
         for (i, child) in node.children_with_tokens().enumerate() {
-            while edits.peek().is_some_and(|e| e.range.start == i) {
-                let edit = edits.next().unwrap();
+            while let Some(edit) = edits.next_if(|e| e.range.start == i) {
                 skip_to = edit.range.end;
                 children.extend(edit.tokens.into_iter().map(NodeOrToken::Token));
             }
@@ -249,7 +263,7 @@ impl Edits {
 pub(super) fn prepare_comments(root: &Root, ctx: &Ctx) -> Option<Root> {
     let mut edits = Edits::default();
     let mut sequence_maps = HashMap::new();
-    for &offset in &ctx.index.comments {
+    for &offset in &ctx.key_order_index.comments {
         // covering_element uses binary search even for very wide mappings.
         let comment = root
             .syntax()
@@ -257,18 +271,21 @@ pub(super) fn prepare_comments(root: &Root, ctx: &Ctx) -> Option<Root> {
             .into_token()?;
         // Comments already in a mapping move with their entry during sorting.
         let owner = comment.parent()?.kind();
-        if owner == BLOCK_MAP {
+        if owner == SyntaxKind::BLOCK_MAP {
             continue;
         }
-        let Some(ws) = comment.next_token().filter(|t| t.kind() == WHITESPACE) else {
+        let Some(ws) = comment
+            .next_token()
+            .filter(|t| t.kind() == SyntaxKind::WHITESPACE)
+        else {
             continue;
         };
-        let Some(first) = ws.next_token().filter(|t| t.kind() != COMMENT) else {
+        let Some(first) = ws.next_token().filter(|t| t.kind() != SyntaxKind::COMMENT) else {
             continue;
         };
         let Some(entry) = first
             .parent_ancestors()
-            .find(|n| n.kind() == BLOCK_MAP_ENTRY)
+            .find(|n| n.kind() == SyntaxKind::BLOCK_MAP_ENTRY)
         else {
             continue;
         };
@@ -281,71 +298,22 @@ pub(super) fn prepare_comments(root: &Root, ctx: &Ctx) -> Option<Root> {
         if entry.index() > 0 {
             // A later entry already proves there are at least two keys. Looking
             // up the second key here would rescan the first gap for every run.
-            if owner != BLOCK_SEQ
+            if owner != SyntaxKind::BLOCK_SEQ
                 || !*sequence_maps
                     .entry(map.syntax().text_range())
                     .or_insert_with(|| matching_rule(&map, ctx).is_some())
             {
                 continue;
             }
-            let mut run = vec![];
-            let mut last = comment;
-            while let Some(space) = last
-                .prev_sibling_or_token()
-                .and_then(SyntaxElement::into_token)
-            {
-                if space.kind() != WHITESPACE
-                    || !space.text().contains('\n')
-                    || indent(&space) != indent(&ws)
-                {
-                    break;
-                }
-                run.push(last);
-                run.push(space.clone());
-                let Some(prev) = space
-                    .prev_sibling_or_token()
-                    .and_then(SyntaxElement::into_token)
-                    .filter(|t| t.kind() == COMMENT)
-                else {
-                    break;
-                };
-                last = prev;
-            }
+            let run = sequence_comments(comment, &ws);
             let pos = ws.index();
             edits.move_run(map.syntax(), pos, run);
         } else if ws.text().contains('\n')
             && matching_rule(&map, ctx).is_some_and(|rule| rule.comments == KeyComments::Attach)
             && entry.next_sibling().is_some()
         {
-            let mut run = vec![];
-            let mut after = ws;
-            // Keep the document header outside the mapping. Nested
-            // comment groups need their own separators in the map.
-            let root_map = map.syntax().parent()?.parent()?.kind() == DOCUMENT;
-            while after.kind() == WHITESPACE
-                && after.text().contains('\n')
-                && (!root_map || after.text().matches('\n').count() == 1)
-            {
-                let Some(c) = after
-                    .prev_sibling_or_token()
-                    .and_then(SyntaxElement::into_token)
-                    .filter(|t| t.kind() == COMMENT)
-                else {
-                    break;
-                };
-                if !aligned(&c, &after) {
-                    break;
-                }
-                run.push(after);
-                run.push(c.clone());
-                let Some(prev) = c
-                    .prev_sibling_or_token()
-                    .and_then(SyntaxElement::into_token)
-                else {
-                    break;
-                };
-                after = prev;
-            }
+            let root_map = map.syntax().parent()?.parent()?.kind() == SyntaxKind::DOCUMENT;
+            let run = first_key_comments(ws, root_map);
             edits.move_run(map.syntax(), 0, run);
         }
     }
@@ -353,6 +321,66 @@ pub(super) fn prepare_comments(root: &Root, ctx: &Ctx) -> Option<Root> {
         return None;
     }
     Root::cast(SyntaxNode::new_root(edits.rebuild(root.syntax())))
+}
+
+// Collect in reverse order, as expected by Edits::move_run.
+fn sequence_comments(comment: SyntaxToken, ws: &SyntaxToken) -> Vec<SyntaxToken> {
+    let mut run = vec![];
+    let mut last = comment;
+    while let Some(space) = last
+        .prev_sibling_or_token()
+        .and_then(SyntaxElement::into_token)
+    {
+        if space.kind() != SyntaxKind::WHITESPACE
+            || !space.text().contains('\n')
+            || indent(&space) != indent(ws)
+        {
+            break;
+        }
+        run.push(last);
+        run.push(space.clone());
+        let Some(prev) = space
+            .prev_sibling_or_token()
+            .and_then(SyntaxElement::into_token)
+            .filter(|t| t.kind() == SyntaxKind::COMMENT)
+        else {
+            break;
+        };
+        last = prev;
+    }
+    run
+}
+
+fn first_key_comments(ws: SyntaxToken, root_map: bool) -> Vec<SyntaxToken> {
+    let mut run = vec![];
+    let mut after = ws;
+    // Keep the document header outside the mapping. Nested
+    // comment groups need their own separators in the map.
+    while after.kind() == SyntaxKind::WHITESPACE
+        && after.text().contains('\n')
+        && (!root_map || after.text().matches('\n').count() == 1)
+    {
+        let Some(c) = after
+            .prev_sibling_or_token()
+            .and_then(SyntaxElement::into_token)
+            .filter(|t| t.kind() == SyntaxKind::COMMENT)
+        else {
+            break;
+        };
+        if !aligned(&c, &after) {
+            break;
+        }
+        run.push(after);
+        run.push(c.clone());
+        let Some(prev) = c
+            .prev_sibling_or_token()
+            .and_then(SyntaxElement::into_token)
+        else {
+            break;
+        };
+        after = prev;
+    }
+    run
 }
 
 fn indent(ws: &SyntaxToken) -> &str {
@@ -363,14 +391,19 @@ fn aligned(comment: &SyntaxToken, after: &SyntaxToken) -> bool {
     match comment.prev_token() {
         None => indent(after).is_empty(),
         Some(ws) => {
-            ws.kind() == WHITESPACE && ws.text().contains('\n') && indent(&ws) == indent(after)
+            ws.kind() == SyntaxKind::WHITESPACE
+                && ws.text().contains('\n')
+                && indent(&ws) == indent(after)
         }
     }
 }
 
 fn leading_start(children: &[SyntaxElement], mut i: usize) -> usize {
     while i >= 2 {
-        let Some(comment) = children[i - 2].as_token().filter(|t| t.kind() == COMMENT) else {
+        let Some(comment) = children[i - 2]
+            .as_token()
+            .filter(|t| t.kind() == SyntaxKind::COMMENT)
+        else {
             break;
         };
         let Some(ws) = children[i - 1].as_token() else {
@@ -384,11 +417,25 @@ fn leading_start(children: &[SyntaxElement], mut i: usize) -> usize {
     i
 }
 
+// Adding a newline would unpin an unterminated block on the next pass.
+// Leave the normal EOF policy alone when ordering cannot affect this value.
+pub(super) fn preserve_block_ending(root: &Root, ctx: &Ctx) -> bool {
+    !ctx.options.key_order.is_empty()
+        && root.syntax().last_token().is_some_and(|token| {
+            token.kind() == SyntaxKind::BLOCK_SCALAR_TEXT
+                && !token.text().is_empty()
+                && token
+                    .parent_ancestors()
+                    .filter_map(BlockMap::cast)
+                    .any(|map| map.entries().nth(1).is_some() && matching_rule(&map, ctx).is_some())
+        })
+}
+
 fn fixed_entry(node: &SyntaxNode, ctx: &Ctx) -> bool {
-    if contains(&ctx.index.references, node) {
+    if contains(&ctx.key_order_index.references, node) {
         return true;
     }
-    if !contains(&ctx.index.blocks, node) {
+    if !contains(&ctx.key_order_index.blocks, node) {
         return false;
     }
     let Some(last) = node.last_token() else {
@@ -426,28 +473,24 @@ fn comment_range(
     let lines = before
         .as_ref()
         .map_or(0, |t| t.text().matches('\n').count());
-    let header = begin == 0 && lines > 1 && map.syntax().parent()?.parent()?.kind() == DOCUMENT;
+    let header =
+        begin == 0 && lines > 1 && map.syntax().parent()?.parent()?.kind() == SyntaxKind::DOCUMENT;
     let leading = !header
         && before
             .and_then(|t| t.prev_token())
-            .filter(|t| t.kind() == COMMENT)
+            .filter(|t| t.kind() == SyntaxKind::COMMENT)
             .is_some_and(|t| {
                 begin == 0 || t.prev_token().is_none_or(|ws| ws.text().contains('\n'))
             });
     let inline = node
         .last_token()?
         .next_token()
-        .filter(|t| t.kind() == WHITESPACE && !t.text().contains('\n'))
+        .filter(|t| t.kind() == SyntaxKind::WHITESPACE && !t.text().contains('\n'))
         .and_then(|t| t.next_token())
-        .filter(|t| t.kind() == COMMENT);
+        .filter(|t| t.kind() == SyntaxKind::COMMENT);
     let mut end = i + 1;
     if let Some(comment) = &inline {
-        if comment
-            .text()
-            .trim_start_matches('#')
-            .trim_start()
-            .starts_with(&ctx.options.ignore_comment_directive)
-        {
+        if is_ignore_comment(comment, ctx) {
             return None;
         }
         if children.get(i + 2).and_then(SyntaxElement::as_token) == Some(comment) {
@@ -472,7 +515,7 @@ pub(super) fn ordered_children(map: &BlockMap, ctx: &Ctx) -> Option<Vec<SyntaxEl
         };
         let name = key_name(&BlockMapEntry::cast(node.clone())?)?;
 
-        let (range, lines, pinned) = if contains(&ctx.index.adjacent, node) {
+        let (range, lines, pinned) = if contains(&ctx.key_order_index.adjacent, node) {
             comment_range(&children, i, node, map, rule, ctx)?
         } else {
             let lines = i

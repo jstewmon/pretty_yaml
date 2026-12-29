@@ -199,11 +199,8 @@ pub struct KeyOrderRule {
 }
 
 #[derive(Clone, Debug)]
-#[cfg_attr(
-    feature = "config_serde",
-    derive(Serialize, Deserialize),
-    serde(rename_all = "camelCase")
-)]
+#[cfg_attr(feature = "config_serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "config_serde", serde(rename_all = "kebab-case"))]
 pub enum KeySelector {
     Key(String),
     Path(Vec<KeyPathSegment>),
@@ -221,26 +218,24 @@ pub enum KeyPathSegment {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "config_serde",
-    derive(Serialize, Deserialize),
-    serde(rename_all = "camelCase")
-)]
+#[cfg_attr(feature = "config_serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "config_serde", serde(rename_all = "kebab-case"))]
 pub enum KeySort {
     #[default]
     Preserve,
+    #[cfg_attr(feature = "config_serde", serde(alias = "caseSensitive"))]
     CaseSensitive,
+    #[cfg_attr(feature = "config_serde", serde(alias = "caseInsensitive"))]
     CaseInsensitive,
+    #[cfg_attr(feature = "config_serde", serde(alias = "upperFirst"))]
     UpperFirst,
+    #[cfg_attr(feature = "config_serde", serde(alias = "lowerFirst"))]
     LowerFirst,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "config_serde",
-    derive(Serialize, Deserialize),
-    serde(rename_all = "camelCase")
-)]
+#[cfg_attr(feature = "config_serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "config_serde", serde(rename_all = "kebab-case"))]
 pub enum KeyComments {
     #[default]
     Attach,
