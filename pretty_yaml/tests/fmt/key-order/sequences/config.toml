@@ -1,0 +1,3 @@
+[unindented]
+indentBlockSequenceInMap = false
+keyOrder = [{ path = ["**"], sort = "caseSensitive" }]

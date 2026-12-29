@@ -1,0 +1,44 @@
+zulu: 1
+beta: 2 # beta
+
+echo: 3
+alpha: 4
+---
+zulu:
+  # first
+  delta: 4
+  charlie: 3
+  beta: 2
+  alpha: 1 # last
+bravo: 5
+---
+zulu: &ref text
+beta: *ref
+alpha:
+  zulu: 1
+  alpha: 2
+---
+? sky
+: blue
+sea: green
+---
+zeta:
+  inner:
+    note: |
+      text
+alpha: 1
+---
+z: 1
+b: 2
+keep: |+
+  text
+
+d: 4
+a: 3
+---
+z: 1
+b: 2
+ref: &base 3
+use: *base
+d: 4
+a: 3

@@ -1,0 +1,5 @@
+[attach]
+keyOrder = [{ path = ["**"], sort = "caseSensitive" }]
+
+[pin]
+keyOrder = [{ path = ["**"], sort = "caseSensitive", comments = "pin" }]

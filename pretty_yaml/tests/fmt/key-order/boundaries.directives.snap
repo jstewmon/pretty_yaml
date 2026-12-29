@@ -1,0 +1,46 @@
+---
+source: pretty_yaml/tests/fmt.rs
+---
+beta: 2 # beta
+zulu: 1
+
+alpha: 4
+echo: 3
+---
+bravo: 5
+zulu:
+  beta: 2
+  charlie: 3
+  # first
+  delta: 4
+  alpha: 1 # last
+---
+zulu: &ref text
+beta: *ref
+alpha:
+  alpha: 2
+  zulu: 1
+---
+sea: green
+sky: blue
+---
+alpha: 1
+zeta:
+  inner:
+    note: |
+      text
+---
+b: 2
+z: 1
+keep: |+
+  text
+
+a: 3
+d: 4
+---
+b: 2
+z: 1
+ref: &base 3
+use: *base
+a: 3
+d: 4

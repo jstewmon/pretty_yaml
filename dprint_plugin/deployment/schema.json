@@ -50,7 +50,13 @@
           },
           "sort": {
             "type": "string",
-            "enum": ["preserve", "caseSensitive", "caseInsensitive", "upperFirst", "lowerFirst"],
+            "enum": [
+              "preserve",
+              "caseSensitive", "case-sensitive",
+              "caseInsensitive", "case-insensitive",
+              "upperFirst", "upper-first",
+              "lowerFirst", "lower-first"
+            ],
             "default": "preserve"
           }
         }

@@ -1,0 +1,10 @@
+---
+source: pretty_yaml/tests/fmt.rs
+---
+alpha: 3
+beta: 2 ## pretty-yaml-ignore
+zulu: 1 # pretty-yaml-ignore-extra
+---
+zulu: 1 # pretty-yaml-ignore reason
+beta:    [1,2]
+alpha: 3

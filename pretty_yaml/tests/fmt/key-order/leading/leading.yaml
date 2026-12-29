@@ -1,0 +1,40 @@
+# generated
+
+z: 1
+b: 2
+a: 3
+---
+# about z
+z: 1
+b: 2
+a: 3
+---
+# generated
+
+# about z
+z: 1
+# about a
+a: 2
+---
+b: 1
+# about c
+# more
+c: 2
+a: 3
+---
+m:
+  # about z
+  z: 1
+  a: 2
+---
+z: 1
+# section
+
+b: 2
+a: 3
+---
+z: 1
+# pretty-yaml-ignore
+b:   [1,2]
+d: 4
+a: 3
