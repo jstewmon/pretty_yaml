@@ -34,5 +34,9 @@ pub fn print_tree(root: &Root, options: &FormatOptions) -> String {
         indent_width: options.layout.indent_width,
         options: &options.language,
     };
-    print(&root.doc(&ctx), &ctx.print_options)
+    let prepared = key_order::prepare_comments(root, &ctx);
+    print(
+        &prepared.as_ref().unwrap_or(root).doc(&ctx),
+        &ctx.print_options,
+    )
 }
