@@ -1,0 +1,30 @@
+steps:
+  - "$edit":
+      note: temporary
+      value: 3
+      author: ops
+      op: replace
+      path: /retries
+profiles:
+  staging:
+    steps:
+      - $edit:
+          note: temporary
+          value: 5
+          if: enabled
+          path: /retries
+          op: replace
+          author: ops
+raw:
+  zulu: 1
+  alpha: 2
+'*':
+  alpha: 2
+  zulu: 1
+---
+raw:
+  zulu: 1
+  alpha: 2
+other:
+  zulu: 1
+  alpha: 2

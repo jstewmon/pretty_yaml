@@ -1,0 +1,15 @@
+zulu: 1 # zulu
+beta: 2 # beta
+alpha: 3
+
+echo: 4
+delta: 5
+# comment for charlie
+charlie: 6
+bravo: 7
+able: 8
+# pretty-yaml-ignore
+gamma:    [ 1,   2 ]
+india: 9
+hotel: 10
+foxtrot: 11 # final

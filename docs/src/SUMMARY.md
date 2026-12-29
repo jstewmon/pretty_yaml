@@ -4,6 +4,7 @@
   - [printWidth](./config/print-width.md)
   - [indentWidth](./config/indent-width.md)
   - [lineBreak](./config/line-break.md)
+  - [keyOrder](./config/key-order.md)
   - [quotes](./config/quotes.md)
   - [trailingComma](./config/trailing-comma.md)
   - [formatComments](./config/format-comments.md)
