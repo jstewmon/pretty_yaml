@@ -205,7 +205,7 @@ mod tests {
     fn key_order_round_trip() {
         let config = json!({"keyOrder": [
             {"key":"$edit","order":["path","op"]},
-            {"path":["**",{"key":"*"}],"sort":"upperFirst","comments":"attach"}
+            {"path":["**",{"key":"*"}],"sort":"upperFirst","comments":"pin"}
         ]});
         let result = resolve_config(serde_json::from_value(config).unwrap(), &Default::default());
         assert!(result.diagnostics.is_empty());
@@ -213,7 +213,8 @@ mod tests {
         let decoded: FormatOptions = serde_json::from_value(encoded).unwrap();
         assert_eq!(decoded.language.key_order.len(), 2);
         assert_eq!(decoded.language.key_order[1].sort, KeySort::UpperFirst);
-        assert_eq!(decoded.language.key_order[1].comments, KeyComments::Attach);
+        assert_eq!(decoded.language.key_order[0].comments, KeyComments::Attach);
+        assert_eq!(decoded.language.key_order[1].comments, KeyComments::Pin);
     }
 
     #[test]

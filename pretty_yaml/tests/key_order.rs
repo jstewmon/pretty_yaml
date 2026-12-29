@@ -12,7 +12,7 @@ fn all(sort: KeySort) -> KeyOrderRule {
     KeyOrderRule {
         selector: KeySelector::Path(vec![KeyPathSegment::Name("**".into())]),
         order: vec![],
-        comments: KeyComments::Pin,
+        comments: KeyComments::default(),
         sort,
     }
 }
@@ -48,7 +48,7 @@ fn case_order_and_stable_ties() {
 fn root_only_with_pinned_keys() {
     let rule = KeyOrderRule {
         selector: KeySelector::Path(vec![]),
-        comments: KeyComments::Pin,
+        comments: KeyComments::default(),
         order: vec!["missing".into(), "zulu".into()],
         sort: KeySort::CaseSensitive,
     };
@@ -92,7 +92,7 @@ fn inline_comment_before_a_blank_line_does_not_pin_the_next_key() {
 fn comments_outside_a_nested_mapping_stay_with_their_keys() {
     check(
         "zulu:\n  # first\n  delta: 4\n  charlie: 3\n  beta: 2\n  alpha: 1 # last\nbravo: 5\n",
-        "bravo: 5\nzulu:\n  # first\n  delta: 4\n  beta: 2\n  charlie: 3\n  alpha: 1 # last\n",
+        "bravo: 5\nzulu:\n  beta: 2\n  charlie: 3\n  # first\n  delta: 4\n  alpha: 1 # last\n",
         vec![all(KeySort::CaseSensitive)],
     );
 }
@@ -139,37 +139,37 @@ fn explicit_scalar_keys_sort_before_the_printer_simplifies_them() {
     );
 }
 
-fn attach() -> KeyOrderRule {
+fn pin() -> KeyOrderRule {
     KeyOrderRule {
-        comments: KeyComments::Attach,
+        comments: KeyComments::Pin,
         ..all(KeySort::CaseSensitive)
     }
 }
 
 #[test]
-fn leading_comments_follow_keys_only_on_request() {
+fn leading_comments_follow_keys_by_default() {
     let input = "b: 1\n# about c\n# more\nc: 2\na: 3\n";
-    check(input, input, vec![all(KeySort::CaseSensitive)]);
+    check(input, input, vec![pin()]);
     check(
         input,
         "a: 3\nb: 1\n# about c\n# more\nc: 2\n",
-        vec![attach()],
+        vec![all(KeySort::CaseSensitive)],
     );
     check(
         "# about z\nz: 1\na: 2\n",
         "a: 2\n# about z\nz: 1\n",
-        vec![attach()],
+        vec![all(KeySort::CaseSensitive)],
     );
     check(
         "m:\n  # about z\n  z: 1\n  a: 2\n",
         "m:\n  a: 2\n  # about z\n  z: 1\n",
-        vec![attach()],
+        vec![all(KeySort::CaseSensitive)],
     );
 }
 
 #[test]
 fn detached_headers_and_ignore_directives_stay_put() {
-    for rule in [all(KeySort::CaseSensitive), attach()] {
+    for rule in [pin(), all(KeySort::CaseSensitive)] {
         check(
             "# generated\n\nz: 1\nb: 2\na: 3\n",
             "# generated\n\na: 3\nb: 2\nz: 1\n",
@@ -179,14 +179,19 @@ fn detached_headers_and_ignore_directives_stay_put() {
     check(
         "# generated\nz: 1\nb: 2\na: 3\n",
         "# generated\nz: 1\na: 3\nb: 2\n",
+        vec![pin()],
+    );
+    check(
+        "# generated\n\n# about z\nz: 1\n# about a\na: 2\n",
+        "# generated\n\n# about a\na: 2\n# about z\nz: 1\n",
         vec![all(KeySort::CaseSensitive)],
     );
     let detached = "z: 1\n# section\n\nb: 2\na: 3\n";
-    check(detached, detached, vec![attach()]);
+    check(detached, detached, vec![all(KeySort::CaseSensitive)]);
     check(
         "z: 1\n# pretty-yaml-ignore\nb:   [1,2]\nd: 4\na: 3\n",
         "z: 1\n# pretty-yaml-ignore\nb:   [1,2]\na: 3\nd: 4\n",
-        vec![attach()],
+        vec![all(KeySort::CaseSensitive)],
     );
 }
 
@@ -217,11 +222,11 @@ fn comment_after_indentless_sequence_belongs_to_the_next_key() {
         "m:\n  zeta: 1\n  yank:\n  - x\n  # about beta\n  beta: 1\n  delta: 2\n  alpha: 3\n";
     for (rule, expected) in [
         (
-            all(KeySort::CaseSensitive),
+            pin(),
             "m:\n  yank:\n  - x\n  zeta: 1\n  # about beta\n  beta: 1\n  alpha: 3\n  delta: 2\n",
         ),
         (
-            attach(),
+            all(KeySort::CaseSensitive),
             "m:\n  alpha: 3\n  # about beta\n  beta: 1\n  delta: 2\n  yank:\n  - x\n  zeta: 1\n",
         ),
     ] {
