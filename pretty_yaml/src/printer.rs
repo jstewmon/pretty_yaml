@@ -9,6 +9,7 @@ use tiny_pretty::Doc;
 use yaml_parser::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, YamlLanguage, ast::*};
 
 pub(super) struct Ctx<'a> {
+    pub index: &'a crate::key_order::Index,
     pub indent_width: usize,
     pub options: &'a LanguageOptions,
 }

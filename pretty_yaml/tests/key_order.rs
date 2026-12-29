@@ -249,3 +249,37 @@ fn comment_after_indentless_sequence_belongs_to_the_next_key() {
         }
     }
 }
+
+#[test]
+fn wide_mapping_with_many_comment_moves() {
+    use std::fmt::Write;
+    let header = "# Inventory\n\nwidgets:\n";
+    let mut input = header.to_owned();
+    let mut expected = header.to_owned();
+    for i in (0..512).rev() {
+        writeln!(
+            input,
+            "  widget_{i:03}:\n    # about zeta {i}\n    zeta: {i}\n    alpha: true"
+        )
+        .unwrap();
+    }
+    for i in 0..512 {
+        writeln!(
+            expected,
+            "  widget_{i:03}:\n    alpha: true\n    # about zeta {i}\n    zeta: {i}"
+        )
+        .unwrap();
+    }
+    check(&input, &expected, vec![all(KeySort::CaseSensitive)]);
+}
+
+#[test]
+fn multiple_comment_runs_in_one_mapping() {
+    let mut options = FormatOptions::default();
+    options.language.indent_block_sequence_in_map = false;
+    options.language.key_order = vec![all(KeySort::CaseSensitive)];
+    let input = "zulu:\n- x\n# bravo\nbravo: 2\ndelta:\n- z\n# alpha\nalpha: 1\n";
+    let expected = "# alpha\nalpha: 1\n# bravo\nbravo: 2\ndelta:\n- z\nzulu:\n- x\n";
+    assert_eq!(format_text(input, &options).unwrap(), expected);
+    assert_eq!(format_text(expected, &options).unwrap(), expected);
+}
