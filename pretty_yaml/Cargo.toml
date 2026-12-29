@@ -22,3 +22,7 @@ toml = "1.1"
 
 [features]
 config_serde = ["serde"]
+
+[[bench]]
+name = "key_order"
+harness = false

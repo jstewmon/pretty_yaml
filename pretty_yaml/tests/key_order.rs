@@ -283,3 +283,20 @@ fn multiple_comment_runs_in_one_mapping() {
     assert_eq!(format_text(input, &options).unwrap(), expected);
     assert_eq!(format_text(expected, &options).unwrap(), expected);
 }
+
+#[test]
+fn sequence_comment_rules_are_scoped_to_each_mapping() {
+    let mut options = FormatOptions::default();
+    options.language.indent_block_sequence_in_map = false;
+    options.language.key_order = vec![KeyOrderRule {
+        selector: KeySelector::Key("selected".into()),
+        ..all(KeySort::CaseSensitive)
+    }];
+    let original =
+        "  zulu:\n  - x\n  # bravo\n  bravo: 2\n  delta:\n  - z\n  # alpha\n  alpha: 1\n";
+    let sorted = "  # alpha\n  alpha: 1\n  # bravo\n  bravo: 2\n  delta:\n  - z\n  zulu:\n  - x\n";
+    let input = format!("before:\n{original}selected:\n{original}after:\n{original}");
+    let expected = format!("before:\n{original}selected:\n{sorted}after:\n{original}");
+    assert_eq!(format_text(&input, &options).unwrap(), expected);
+    assert_eq!(format_text(&expected, &options).unwrap(), expected);
+}
