@@ -10,6 +10,7 @@ use yaml_parser::{SyntaxError, ast::Root};
 
 pub mod config;
 mod printer;
+mod scalar;
 
 /// Format the given source input.
 pub fn format_text(input: &str, options: &FormatOptions) -> Result<String, SyntaxError> {
@@ -22,16 +23,15 @@ pub fn format_text(input: &str, options: &FormatOptions) -> Result<String, Synta
 /// You may use this when you already have the parsed CST.
 pub fn print_tree(root: &Root, options: &FormatOptions) -> String {
     let ctx = Ctx {
-        indent_width: options.layout.indent_width,
-        options: &options.language,
-    };
-    print(
-        &root.doc(&ctx),
-        &PrintOptions {
+        print_options: PrintOptions {
             indent_kind: IndentKind::Space,
             line_break: options.layout.line_break.clone().into(),
             width: options.layout.print_width,
             tab_size: options.layout.indent_width,
         },
-    )
+        value_indent: printer::ValueIndent::None,
+        indent_width: options.layout.indent_width,
+        options: &options.language,
+    };
+    print(&root.doc(&ctx), &ctx.print_options)
 }

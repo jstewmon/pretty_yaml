@@ -1,0 +1,4 @@
+[minimal]
+quoteStyle = "minimal"
+proseWrap = "always"
+printWidth = 24

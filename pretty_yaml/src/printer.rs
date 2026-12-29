@@ -1,16 +1,56 @@
-use crate::config::{LanguageOptions, ProseWrap, Quotes};
+use crate::config::{LanguageOptions, ProseWrap, QuoteStyle, Quotes};
+use crate::scalar::{block_scalar_value, can_render_as_plain, scalar_value};
 use rowan::{
     Direction,
     ast::{AstChildren, AstNode},
 };
 use std::mem;
 use std::ops::Range;
-use tiny_pretty::Doc;
+use tiny_pretty::{Doc, PrintOptions, print};
 use yaml_parser::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, YamlLanguage, ast::*};
 
+#[derive(Clone, Copy)]
+pub(super) enum ValueIndent {
+    None,
+    BlockOnly,
+    BlockAndContinuation,
+}
+
 pub(super) struct Ctx<'a> {
+    pub print_options: PrintOptions,
+    pub value_indent: ValueIndent,
     pub indent_width: usize,
     pub options: &'a LanguageOptions,
+}
+
+impl Ctx<'_> {
+    // Track block content indentation separately from the inline column.
+    // A mapping key does not take up space on a block's content lines.
+    fn indented_options(&self, indent: usize) -> PrintOptions {
+        PrintOptions {
+            width: self.print_options.width.saturating_sub(indent),
+            ..self.print_options.clone()
+        }
+    }
+
+    fn nested(&self, indent: usize, value_indent: ValueIndent) -> Self {
+        Self {
+            print_options: self.indented_options(indent),
+            value_indent,
+            ..*self
+        }
+    }
+
+    fn for_mapping_value(&self, kind: SyntaxKind, nest: bool, has_line_break: bool) -> Self {
+        // Below a key, plain continuations align with the value, while
+        // block content needs one more level than its header.
+        let value_indent = match kind {
+            SyntaxKind::BLOCK_MAP_VALUE if has_line_break => ValueIndent::BlockOnly,
+            SyntaxKind::BLOCK_MAP_VALUE if !nest => ValueIndent::BlockAndContinuation,
+            _ => ValueIndent::None,
+        };
+        self.nested(if nest { self.indent_width } else { 0 }, value_indent)
+    }
 }
 
 pub(super) trait DocGen {
@@ -82,6 +122,12 @@ impl DocGen for Block {
                     docs.append(&mut trivia_after_props_docs);
                 }
             }
+            if !has_properties
+                && matches!(ctx.options.prose_wrap, ProseWrap::Block)
+                && let Some(doc) = existing_prose_block(self, &block_scalar, ctx)
+            {
+                return doc;
+            }
             docs.push(block_scalar.doc(ctx));
         }
         Doc::list(docs)
@@ -128,36 +174,42 @@ impl DocGen for BlockMapValue {
 impl DocGen for BlockScalar {
     fn doc(&self, ctx: &Ctx) -> Doc<'static> {
         let node = self.syntax();
-        Doc::list(
+        let mut result = Doc::list(
             node.children_with_tokens()
                 .map(|element| match element {
                     SyntaxElement::Token(token) => match token.kind() {
                         SyntaxKind::WHITESPACE => Doc::nil(),
                         SyntaxKind::COMMENT => Doc::space().append(format_comment(&token, ctx)),
                         SyntaxKind::BLOCK_SCALAR_TEXT => {
+                            let tail = block_tail(&token);
+                            let preserve = tail.is_some();
                             let text = token.text();
+                            let tail = tail.as_deref().unwrap_or_default();
                             if self
                                 .syntax()
                                 .children_with_tokens()
                                 .any(|element| element.kind() == SyntaxKind::INDENT_INDICATOR)
                             {
                                 let mut docs = Vec::with_capacity(2);
-                                reflow(token.text(), &mut docs);
+                                reflow(text, &mut docs);
+                                reflow(tail, &mut docs);
                                 return Doc::list(docs);
                             }
-                            let space_len = text.find(|c: char| !c.is_ascii_whitespace()).map(
-                                |first_contentful| {
+                            let space_len = text
+                                .find(|c: char| !c.is_ascii_whitespace() || (preserve && c == '\t'))
+                                .map(|first_contentful| {
                                     let first_linebreak = text[..first_contentful].rfind('\n');
                                     if let Some(first_linbreak) = first_linebreak {
                                         (first_contentful - first_linbreak).saturating_sub(1)
                                     } else {
                                         first_contentful
                                     }
-                                },
-                            );
+                                });
                             if let Some(space_len) = space_len {
                                 let lines = text.lines().map(|s| {
-                                    if s.trim().is_empty() {
+                                    if preserve {
+                                        s.get(space_len..).unwrap_or_default().to_owned()
+                                    } else if s.trim().is_empty() {
                                         String::new()
                                     } else if ctx.options.trim_trailing_whitespaces {
                                         s[space_len..].trim_end().to_owned()
@@ -166,7 +218,8 @@ impl DocGen for BlockScalar {
                                     }
                                 });
                                 let mut docs = vec![];
-                                intersperse_lines(&mut docs, lines, ProseWrap::Preserve, ctx);
+                                intersperse_lines(&mut docs, lines, ProseWrap::Preserve, 0);
+                                format_block_tail(tail, space_len, &mut docs);
                                 if node
                                     .parent()
                                     .and_then(|parent| parent.parent())
@@ -187,7 +240,21 @@ impl DocGen for BlockScalar {
                     SyntaxElement::Node(node) => Doc::text(node.to_string()),
                 })
                 .collect(),
-        )
+        );
+        // An empty keep block has no text token. Its value follows the header.
+        if self.text().is_none()
+            && let Some(last) = node.last_token()
+            && let Some(tail) = block_tail(&last)
+        {
+            let mut docs = vec![result];
+            if self.indent_indicator().is_some() {
+                reflow(&tail, &mut docs);
+            } else {
+                docs.extend(tail.lines().skip(1).map(|_| Doc::empty_line()));
+            }
+            result = Doc::list(docs);
+        }
+        result
     }
 }
 
@@ -226,16 +293,18 @@ impl DocGen for BlockSeqEntry {
             }
         }
 
-        if let Some(block) = self.block() {
-            docs.push(block.doc(ctx));
-        } else if let Some(flow) = self.flow() {
-            docs.push(flow.doc(ctx));
-        }
-
-        Doc::list(docs).nest(match ctx.options.dash_spacing {
+        let indent = match ctx.options.dash_spacing {
             DashSpacing::OneSpace => 2,
             DashSpacing::Indent => ctx.indent_width,
-        })
+        };
+        let nested = ctx.nested(indent, ValueIndent::None);
+        if let Some(block) = self.block() {
+            docs.push(block.doc(&nested));
+        } else if let Some(flow) = self.flow() {
+            docs.push(flow.doc(&nested));
+        }
+
+        Doc::list(docs).nest(indent)
     }
 }
 
@@ -283,27 +352,25 @@ impl DocGen for Document {
                     SyntaxKind::COMMENT => {
                         docs.push(format_comment(&token, ctx));
                     }
-                    SyntaxKind::WHITESPACE => {
-                        match token.text().chars().filter(|c| *c == '\n').count() {
-                            0 => {
-                                if children
-                                    .peek()
-                                    .is_some_and(|element| element.kind() == SyntaxKind::COMMENT)
-                                {
-                                    docs.push(Doc::space());
-                                } else {
-                                    docs.push(Doc::hard_line());
-                                }
-                            }
-                            1 => {
-                                docs.push(Doc::hard_line());
-                            }
-                            _ => {
-                                docs.push(Doc::empty_line());
+                    SyntaxKind::WHITESPACE => match separator_breaks(&token) {
+                        0 => {
+                            if children
+                                .peek()
+                                .is_some_and(|element| element.kind() == SyntaxKind::COMMENT)
+                            {
+                                docs.push(Doc::space());
+                            } else {
                                 docs.push(Doc::hard_line());
                             }
                         }
-                    }
+                        1 => {
+                            docs.push(Doc::hard_line());
+                        }
+                        _ => {
+                            docs.push(Doc::empty_line());
+                            docs.push(Doc::hard_line());
+                        }
+                    },
                     SyntaxKind::DIRECTIVES_END => {
                         docs.push(Doc::text("---"));
                     }
@@ -321,6 +388,11 @@ impl DocGen for Document {
 
 impl DocGen for Flow {
     fn doc(&self, ctx: &Ctx) -> Doc<'static> {
+        if matches!(ctx.options.prose_wrap, ProseWrap::Block)
+            && let Some(doc) = flow_prose(self, ctx)
+        {
+            return doc;
+        }
         let mut docs = Vec::with_capacity(1);
         if let Some(properties) = self.properties() {
             docs.push(properties.doc(ctx));
@@ -346,7 +418,9 @@ impl DocGen for Flow {
                 docs.append(&mut trivia_docs);
             }
         }
-        if let Some(double_quoted) = self.double_qouted_scalar() {
+        if let Some(normalized) = normalize_quotes(self, ctx) {
+            docs.push(normalized);
+        } else if let Some(double_quoted) = self.double_qouted_scalar() {
             let text = double_quoted.text();
             let text = text
                 .get(1..text.len() - 1)
@@ -418,7 +492,12 @@ impl DocGen for Flow {
                     }
                 }
                 let lines = token_text.lines().map(|s| s.trim().to_owned());
-                intersperse_lines(&mut docs, lines, ctx.options.prose_wrap.clone(), ctx);
+                intersperse_lines(
+                    &mut docs,
+                    lines,
+                    ctx.options.prose_wrap.clone(),
+                    ctx.indent_width,
+                );
             }
         } else if let Some(flow_seq) = self.flow_seq() {
             docs.push(flow_seq.doc(ctx));
@@ -575,7 +654,20 @@ impl DocGen for ReservedDirective {
 impl DocGen for Root {
     fn doc(&self, ctx: &Ctx) -> Doc<'static> {
         let mut docs = format_line_break_separated_list::<_, Document, true>(self, ctx);
-        docs.push(Doc::hard_line());
+        let preserve_eof = self
+            .syntax()
+            .last_token()
+            .and_then(|token| {
+                if token.kind() == SyntaxKind::WHITESPACE {
+                    token.prev_token()
+                } else {
+                    Some(token)
+                }
+            })
+            .is_some_and(|token| preserve_block_ending(&token));
+        if !preserve_eof {
+            docs.push(Doc::hard_line());
+        }
         Doc::list(docs)
     }
 }
@@ -842,8 +934,7 @@ where
             } else if !has_trivias_before_colon {
                 docs.push(Doc::space());
             }
-            let doc = Doc::list(value_docs).append(value.doc(ctx));
-            if value
+            let nest = if value
                 .syntax()
                 .children()
                 .find(|child| child.kind() == SyntaxKind::BLOCK)
@@ -851,37 +942,37 @@ where
                 .flat_map(|block| block.children())
                 .any(|child| child.kind() == SyntaxKind::BLOCK_SEQ)
             {
-                if ctx.options.indent_block_sequence_in_map {
-                    docs.push(doc.nest(ctx.indent_width));
-                } else {
-                    docs.push(doc);
-                }
-            } else if has_line_break
-                || value
-                    .syntax()
-                    .children()
-                    .find(|child| child.kind() == SyntaxKind::BLOCK)
-                    .iter()
-                    .flat_map(|block| block.children())
-                    .any(|child| child.kind() == SyntaxKind::BLOCK_MAP)
-                || value
-                    .syntax()
-                    .children()
-                    .find(|child| child.kind() == SyntaxKind::FLOW)
-                    .iter()
-                    .flat_map(|block| block.children_with_tokens())
-                    .any(|element| {
-                        if let SyntaxElement::Token(token) = element {
-                            token.text().contains(['\n', '\r'])
-                        } else {
-                            false
-                        }
-                    })
-            {
-                docs.push(doc.nest(ctx.indent_width));
+                ctx.options.indent_block_sequence_in_map
             } else {
-                docs.push(doc);
-            }
+                has_line_break
+                    || value
+                        .syntax()
+                        .children()
+                        .find(|child| child.kind() == SyntaxKind::BLOCK)
+                        .iter()
+                        .flat_map(|block| block.children())
+                        .any(|child| child.kind() == SyntaxKind::BLOCK_MAP)
+                    || value
+                        .syntax()
+                        .children()
+                        .find(|child| child.kind() == SyntaxKind::FLOW)
+                        .iter()
+                        .flat_map(|block| block.children_with_tokens())
+                        .any(|element| {
+                            if let SyntaxElement::Token(token) = element {
+                                token.text().contains(['\n', '\r'])
+                            } else {
+                                false
+                            }
+                        })
+            };
+            let value_ctx = ctx.for_mapping_value(value.syntax().kind(), nest, has_line_break);
+            let doc = Doc::list(value_docs).append(value.doc(&value_ctx));
+            docs.push(if nest {
+                doc.nest(ctx.indent_width)
+            } else {
+                doc
+            });
         }
     }
 
@@ -1090,6 +1181,11 @@ where
             SyntaxElement::Node(node) => {
                 if should_ignore(&node, ctx) {
                     reflow(&node.to_string(), &mut docs);
+                    if let Some(last) = node.last_token()
+                        && let Some(tail) = block_tail(&last)
+                    {
+                        reflow(&tail, &mut docs);
+                    }
                 } else if let Some(item) = Item::cast(node) {
                     docs.push(item.doc(ctx));
                 }
@@ -1101,7 +1197,7 @@ where
                 SyntaxKind::WHITESPACE
                     if !SKIP_SIDE_WS || token.index() > 0 && children.peek().is_some() =>
                 {
-                    match token.text().chars().filter(|c| *c == '\n').count() {
+                    match separator_breaks(&token) {
                         0 => {
                             if prev_kind == SyntaxKind::COMMENT {
                                 docs.push(Doc::hard_line());
@@ -1203,6 +1299,281 @@ fn format_comment(token: &SyntaxToken, ctx: &Ctx) -> Doc<'static> {
     } else {
         Doc::text(text.to_string())
     }
+}
+
+fn normalize_quotes(flow: &Flow, ctx: &Ctx) -> Option<Doc<'static>> {
+    if matches!(ctx.options.quote_style, QuoteStyle::Preserve) || flow.properties().is_some() {
+        return None;
+    }
+    let parent = flow.syntax().parent()?.kind();
+    let in_flow = match parent {
+        SyntaxKind::FLOW_MAP_VALUE | SyntaxKind::FLOW_SEQ_ENTRY => true,
+        SyntaxKind::BLOCK_MAP_VALUE | SyntaxKind::BLOCK_SEQ_ENTRY | SyntaxKind::DOCUMENT => false,
+        _ => return None,
+    };
+    let token = flow.syntax().first_child_or_token()?.into_token()?;
+    if token.text().contains(['\r', '\n']) {
+        return None;
+    }
+    match (&ctx.options.quote_style, token.kind()) {
+        (
+            QuoteStyle::Minimal,
+            SyntaxKind::DOUBLE_QUOTED_SCALAR | SyntaxKind::SINGLE_QUOTED_SCALAR,
+        ) => {
+            let value = scalar_value(&token)?;
+            if !can_render_as_plain(&value, in_flow)
+                || (matches!(ctx.options.prose_wrap, ProseWrap::Always)
+                    && (value.contains("  ")
+                        || (parent == SyntaxKind::DOCUMENT && value.contains(' '))))
+            {
+                return None;
+            }
+            // Sequence entries already indent their continuation lines.
+            let indent = match parent {
+                SyntaxKind::BLOCK_SEQ_ENTRY | SyntaxKind::FLOW_SEQ_ENTRY => 0,
+                SyntaxKind::BLOCK_MAP_VALUE
+                    if !matches!(ctx.value_indent, ValueIndent::BlockAndContinuation) =>
+                {
+                    0
+                }
+                _ => ctx.indent_width,
+            };
+            let mut docs = vec![];
+            intersperse_lines(
+                &mut docs,
+                std::iter::once(value),
+                ctx.options.prose_wrap.clone(),
+                indent,
+            );
+            Some(Doc::list(docs))
+        }
+        (QuoteStyle::Always, SyntaxKind::PLAIN_SCALAR) => {
+            let value = scalar_value(&token)?;
+            Some(quoted_string(&value, ctx))
+        }
+        _ => None,
+    }
+}
+
+// An existing blank separator before the next entry contributes one
+// newline to a newly generated keep block. At EOF only the root break
+// is printed. Existing keep blocks already own their entire tail.
+fn block_content<'a>(value: &'a str, token: &SyntaxToken) -> (&'a str, &'static str, &'static str) {
+    if value.ends_with("\n\n") {
+        let has_separator = !keeps_breaks(token)
+            && token.next_token().is_some_and(|ws| {
+                ws.kind() == SyntaxKind::WHITESPACE
+                    && ws.next_token().is_some()
+                    && separator_breaks(&ws) > 1
+            });
+        let content = if has_separator {
+            &value[..value.len() - 1]
+        } else {
+            value
+        };
+        (content, "|+", ">+")
+    } else if value.ends_with('\n') {
+        (value, "|", ">")
+    } else {
+        (value, "|-", ">-")
+    }
+}
+
+fn quoted_string(value: &str, ctx: &Ctx) -> Doc<'static> {
+    let single = !value.contains('\n')
+        && match ctx.options.quotes {
+            Quotes::ForceSingle => true,
+            Quotes::ForceDouble => false,
+            Quotes::PreferSingle => !value.contains('\'') || value.contains(['\\', '"']),
+            Quotes::PreferDouble => value.contains(['\\', '"']),
+        };
+    Doc::text(if single {
+        format!("'{}'", value.replace('\'', "''"))
+    } else {
+        format!(
+            "\"{}\"",
+            value
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('\n', "\\n")
+        )
+    })
+}
+
+fn flow_prose(flow: &Flow, ctx: &Ctx) -> Option<Doc<'static>> {
+    let parent = flow.syntax().parent()?.kind();
+    if !matches!(
+        parent,
+        SyntaxKind::BLOCK_MAP_VALUE | SyntaxKind::BLOCK_SEQ_ENTRY
+    ) || flow.properties().is_some()
+        || ctx.indent_width == 0
+    {
+        return None;
+    }
+    let token = flow.syntax().first_child_or_token()?.into_token()?;
+    // An inline comment would become part of the last content line.
+    let next = token.next_token().and_then(|t| match t.kind() {
+        SyntaxKind::WHITESPACE if !t.text().contains('\n') => t.next_token(),
+        _ => Some(t),
+    });
+    if next.is_some_and(|t| t.kind() == SyntaxKind::COMMENT) {
+        return None;
+    }
+    let value = scalar_value(&token)?;
+    prose_doc(&value, &token, ctx)
+}
+
+fn existing_prose_block(block: &Block, scalar: &BlockScalar, ctx: &Ctx) -> Option<Doc<'static>> {
+    let parent = block.syntax().parent()?.kind();
+    if !matches!(
+        parent,
+        SyntaxKind::BLOCK_MAP_VALUE | SyntaxKind::BLOCK_SEQ_ENTRY
+    ) || ctx.indent_width == 0
+    {
+        return None;
+    }
+    // Readers disagree on whether an unterminated block ends in a newline.
+    // Leave its ending to the regular block printer.
+    let token = scalar.text()?;
+    if preserve_block_ending(&token) {
+        return None;
+    }
+    let value = block_scalar_value(scalar)?;
+    // The normal block printer trims line endings. Protect data that
+    // would be lost there, including whitespace-only content lines.
+    if value.starts_with('\t')
+        || value
+            .lines()
+            .any(|line| line.ends_with(char::is_whitespace))
+    {
+        return Some(quoted_string(&value, ctx));
+    }
+    prose_doc(&value, &token, ctx)
+}
+
+// Use the same layout choices for all source styles. Only preserve mode
+// needs to know whether the input was plain.
+fn prose_doc(value: &str, token: &SyntaxToken, ctx: &Ctx) -> Option<Doc<'static>> {
+    let (value, literal_header, folded_header) = block_content(value, token);
+    if literal_header == "|+" && value.trim_matches('\n').is_empty() {
+        let mut docs = vec![Doc::text(literal_header)];
+        docs.extend(value.lines().map(|_| Doc::empty_line()));
+        return Some(Doc::list(docs));
+    }
+    if value.starts_with(char::is_whitespace)
+        || value
+            .chars()
+            .any(|c| c.is_whitespace() && !matches!(c, ' ' | '\n'))
+        || value.lines().any(|s| s.ends_with(char::is_whitespace))
+    {
+        return None;
+    }
+    let block_indent = if matches!(ctx.value_indent, ValueIndent::None) {
+        0
+    } else {
+        ctx.indent_width
+    };
+    let block = |header, mut body: Doc<'static>| {
+        if block_indent > 0 {
+            body = body.nest(block_indent);
+        }
+        Doc::text(header).append(body)
+    };
+
+    let inline = || {
+        let plain = match ctx.options.quote_style {
+            QuoteStyle::Preserve => token.kind() == SyntaxKind::PLAIN_SCALAR,
+            QuoteStyle::Minimal => can_render_as_plain(value, false),
+            QuoteStyle::Always => false,
+        };
+        if plain {
+            Doc::text(value.to_owned())
+        } else {
+            quoted_string(value, ctx)
+        }
+    };
+    let multiline = value.contains('\n');
+    let can_wrap = value.contains(' ') && !value.contains("  ") && !value.contains("\n ");
+    if multiline {
+        if can_wrap
+            && let Some(body) = multiline_folded_body(value, &ctx.indented_options(block_indent))
+        {
+            return Some(block(folded_header, body));
+        }
+        let mut body = vec![Doc::hard_line()];
+        intersperse_lines(
+            &mut body,
+            value.lines().map(str::to_owned),
+            ProseWrap::Preserve,
+            0,
+        );
+        return Some(block(literal_header, Doc::list(body)));
+    }
+    Some(if can_wrap {
+        Doc::flat_or_break(inline(), block(">-", folded_body(value))).group()
+    } else {
+        inline()
+    })
+}
+
+fn folded_body(value: &str) -> Doc<'static> {
+    let mut body = Vec::new();
+    for (i, line) in value.lines().enumerate() {
+        // Each empty source line preserves one newline in the decoded value.
+        if i > 0 {
+            body.push(Doc::empty_line());
+        }
+        if line.is_empty() {
+            continue;
+        }
+        body.push(Doc::hard_line());
+        for (j, word) in line.split(' ').enumerate() {
+            if j > 0 {
+                body.push(Doc::soft_line());
+            }
+            body.push(Doc::text(word.to_owned()));
+        }
+    }
+    Doc::list(body)
+}
+
+fn multiline_folded_body(value: &str, options: &PrintOptions) -> Option<Doc<'static>> {
+    let width = options.width;
+    // Folding would introduce a visual gap between adjacent logical lines.
+    // Only reflow paragraphs that are already separated by blank lines.
+    let mut paragraphs = 0usize;
+    let mut previous_nonempty = false;
+    for line in value.lines() {
+        if line.is_empty() {
+            previous_nonempty = false;
+        } else if previous_nonempty {
+            return None;
+        } else {
+            paragraphs += 1;
+            previous_nonempty = true;
+        }
+    }
+
+    // Each paragraph boundary costs one additional blank line. Match
+    // tiny_pretty's default UTF-8 byte width when measuring overflow.
+    let overflow = |text: &str| -> usize {
+        text.lines()
+            .map(|line| line.len().saturating_sub(width))
+            .sum()
+    };
+    let cost = paragraphs.saturating_sub(1).saturating_mul(width);
+    let literal_overflow = overflow(value);
+    // Even perfect wrapping cannot beat the cost in this case.
+    if width == 0 || literal_overflow <= cost {
+        return None;
+    }
+
+    // Measure the candidate so long, unbreakable words get no credit for
+    // overflow that remains after wrapping.
+    let body = folded_body(value);
+    let wrapped = print(&body, options);
+    let saved = literal_overflow.saturating_sub(overflow(&wrapped));
+    (saved > cost).then_some(body)
 }
 
 fn format_quoted_scalar(
@@ -1317,11 +1688,11 @@ fn intersperse_lines(
     docs: &mut Vec<Doc<'static>>,
     mut lines: impl Iterator<Item = String>,
     prose_wrap: ProseWrap,
-    ctx: &Ctx,
+    continuation_indent: usize,
 ) {
     if let Some(line) = lines.next() {
         match prose_wrap {
-            ProseWrap::Preserve => {
+            ProseWrap::Preserve | ProseWrap::Block => {
                 docs.push(Doc::text(line));
             }
             ProseWrap::Always => {
@@ -1331,7 +1702,7 @@ fn intersperse_lines(
                     if c == ' ' && chars.peek().is_some_and(|next| !next.is_ascii_whitespace()) {
                         docs.extend_from_slice(&[
                             Doc::text(mem::take(&mut piece)),
-                            Doc::soft_line().nest(ctx.indent_width),
+                            Doc::soft_line().nest(continuation_indent),
                         ]);
                     } else {
                         piece.push(c);
@@ -1351,6 +1722,86 @@ fn intersperse_lines(
             docs.push(Doc::text(line));
         }
     }
+}
+
+fn keeps_breaks(token: &SyntaxToken) -> bool {
+    match token.kind() {
+        SyntaxKind::BLOCK_SCALAR_TEXT
+        | SyntaxKind::COMMENT
+        | SyntaxKind::INDENT_INDICATOR
+        | SyntaxKind::PLUS => token
+            .parent_ancestors()
+            .find_map(BlockScalar::cast)
+            .and_then(|scalar| scalar.chomping_indicator())
+            .is_some_and(|c| c.plus().is_some()),
+        _ => false,
+    }
+}
+
+// Keep blocks print all but the final break themselves. The enclosing
+// collection or document supplies that break and the next item's indent.
+fn separator_breaks(ws: &SyntaxToken) -> usize {
+    let breaks = ws.text().matches('\n').count();
+    if breaks > 1 && ws.prev_token().is_some_and(|t| keeps_breaks(&t)) {
+        1
+    } else {
+        breaks
+    }
+}
+
+fn block_tail(token: &SyntaxToken) -> Option<String> {
+    if preserve_block_ending(token) {
+        return Some(
+            token
+                .next_token()
+                .map_or_else(String::new, |ws| ws.text().to_owned()),
+        );
+    }
+    if !keeps_breaks(token) {
+        return None;
+    }
+    let ws = token
+        .next_token()
+        .filter(|t| t.kind() == SyntaxKind::WHITESPACE)?;
+    let end = ws.text().rfind('\n')?;
+    Some(ws.text()[..=end].to_owned())
+}
+
+fn format_block_tail(tail: &str, indent: usize, docs: &mut Vec<Doc<'static>>) {
+    let mut lines = tail.lines().skip(1).peekable();
+    while let Some(line) = lines.next() {
+        let content = line.get(indent..).unwrap_or_default();
+        // Retain the indentation of an unterminated final line.
+        if content.is_empty() && (lines.peek().is_some() || tail.ends_with('\n')) {
+            docs.push(Doc::empty_line());
+        } else {
+            docs.push(Doc::hard_line());
+            docs.push(Doc::text(content.to_owned()));
+        }
+    }
+}
+
+// The parser puts whitespace-only lines after the last content line in
+// a separate token. Appending a newline can change a clipped or kept value.
+fn preserve_block_ending(token: &SyntaxToken) -> bool {
+    if token.kind() != SyntaxKind::BLOCK_SCALAR_TEXT || token.text().is_empty() {
+        return false;
+    }
+    if let Some(ws) = token.next_token() {
+        return ws.kind() == SyntaxKind::WHITESPACE
+            && !ws.text().ends_with('\n')
+            && ws.next_token().is_none();
+    }
+    // Even strip mode must retain spaces on the last content line.
+    token.text().ends_with([' ', '\t'])
+        || token
+            .parent()
+            .and_then(BlockScalar::cast)
+            .is_some_and(|scalar| {
+                scalar
+                    .chomping_indicator()
+                    .is_none_or(|c| c.minus().is_none())
+            })
 }
 
 fn reflow(text: &str, docs: &mut Vec<Doc<'static>>) {

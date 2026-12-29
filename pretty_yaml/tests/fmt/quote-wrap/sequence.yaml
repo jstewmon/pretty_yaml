@@ -1,0 +1,7 @@
+items:
+  - "100 years ago today was the first of May"
+  - "two  spaces should stay together"
+flow: ["long words continue here and here and there"]
+below:
+  "the rest of this sentence will wrap"
+space: "preserve this  space when wrapping"

@@ -1,0 +1,63 @@
+---
+source: pretty_yaml/tests/fmt.rs
+---
+plain: "hello"
+single: "hello"
+double: "hello"
+"quoted key": "text"
+strings: [
+  "true",
+  "y",
+  "NO",
+  "012",
+  "1e3",
+  "2026-01-02",
+  "0o77",
+  "9:15",
+  "null",
+  "",
+]
+typed: [
+  true,
+  y,
+  NO,
+  012,
+  1e3,
+  2026-01-02,
+  0o77,
+  9:15,
+  null,
+]
+syntax: [
+  "a: b",
+  "a #b",
+  "a,b",
+  "a[b]",
+  "hello",
+  " foo",
+  "!!str",
+  "https://example.com",
+]
+mapping: { key: "word", other: "plain" }
+comma: "one, two"
+sentence: >-
+  100 years ago this sentence would have
+  started with a number
+date: 2001-12-15 02:59:43.1 Z
+tag: !!str 012
+anchor: &id plain
+alias: *id
+message: |-
+  a
+  b
+escape: "a\tb"
+path: 'C:\Users\admin'
+speech: 'she said "hello"'
+list:
+  - "it's fine"
+  - "it's fine"
+  - "yes please"
+  - "100 years ago"
+  # pretty-yaml-ignore
+  - 'ignore this'
+exponents: ["e34", e34, "-E-2", -E-2]

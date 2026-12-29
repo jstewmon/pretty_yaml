@@ -70,6 +70,9 @@ impl From<LineBreak> for tiny_pretty::LineBreak {
 pub struct LanguageOptions {
     pub quotes: Quotes,
 
+    #[cfg_attr(feature = "config_serde", serde(alias = "quoteStyle"))]
+    pub quote_style: QuoteStyle,
+
     #[cfg_attr(feature = "config_serde", serde(alias = "trailingComma"))]
     pub trailing_comma: bool,
 
@@ -124,6 +127,7 @@ impl Default for LanguageOptions {
     fn default() -> Self {
         LanguageOptions {
             quotes: Quotes::default(),
+            quote_style: QuoteStyle::default(),
             trailing_comma: true,
             format_comments: false,
             indent_block_sequence_in_map: true,
@@ -139,6 +143,16 @@ impl Default for LanguageOptions {
             ignore_comment_directive: "pretty-yaml-ignore".into(),
         }
     }
+}
+
+#[derive(Clone, Debug, Default)]
+#[cfg_attr(feature = "config_serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "config_serde", serde(rename_all = "kebab-case"))]
+pub enum QuoteStyle {
+    #[default]
+    Preserve,
+    Minimal,
+    Always,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -178,4 +192,5 @@ pub enum ProseWrap {
     #[default]
     Preserve,
     Always,
+    Block,
 }

@@ -30,6 +30,12 @@
       "enum": ["lf", "crlf"],
       "default": "lf"
     },
+    "quoteStyle": {
+      "description": "Control whether to quote inline string values. Ambiguous plain values keep their style.",
+      "type": "string",
+      "enum": ["preserve", "minimal", "always"],
+      "default": "preserve"
+    },
     "quotes": {
       "description": "Control the quotes.",
       "type": "string",
@@ -113,7 +119,7 @@
       "default": false
     },
     "proseWrap": {
-      "description": "Control whether to wrap prose in plain scalars when they exceed the print width.",
+      "description": "Control how to wrap scalar prose.",
       "type": "string",
       "oneOf": [
         {
@@ -123,6 +129,10 @@
         {
           "const": "always",
           "description": "Wrap prose if it exceeds the print width."
+        },
+        {
+          "const": "block",
+          "description": "Reformat eligible strings as inline, folded or literal scalars based on their value and the available width."
         }
       ],
       "default": "preserve"

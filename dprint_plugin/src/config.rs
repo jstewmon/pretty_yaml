@@ -49,6 +49,23 @@ pub(crate) fn resolve_config(
             },
         },
         language: LanguageOptions {
+            quote_style: match &*get_value(
+                &mut config,
+                "quoteStyle",
+                "preserve".to_string(),
+                &mut diagnostics,
+            ) {
+                "preserve" => QuoteStyle::Preserve,
+                "minimal" => QuoteStyle::Minimal,
+                "always" => QuoteStyle::Always,
+                _ => {
+                    diagnostics.push(ConfigurationDiagnostic {
+                        property_name: "quoteStyle".into(),
+                        message: "invalid value for config `quoteStyle`".into(),
+                    });
+                    QuoteStyle::default()
+                }
+            },
             quotes: match &*get_value(
                 &mut config,
                 "quotes",
@@ -119,6 +136,7 @@ pub(crate) fn resolve_config(
             ) {
                 "preserve" => ProseWrap::Preserve,
                 "always" => ProseWrap::Always,
+                "block" => ProseWrap::Block,
                 _ => {
                     diagnostics.push(ConfigurationDiagnostic {
                         property_name: "proseWrap".into(),
