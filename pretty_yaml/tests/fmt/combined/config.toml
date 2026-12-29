@@ -1,0 +1,8 @@
+[combined]
+quoteStyle = "minimal"
+proseWrap = "block"
+printWidth = 36
+keyOrder = [
+  { key = "$edit", order = ["path", "op", "value"], sort = "upperFirst" },
+  { path = ["**"], sort = "upperFirst" },
+]

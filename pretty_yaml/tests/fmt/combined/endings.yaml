@@ -1,0 +1,16 @@
+zulu: "text\n\n"
+beta: "word"
+alpha: "first"
+
+zebra: |+
+  text
+
+delta: "word"
+charlie: "first"
+---
+strip: |-
+  text
+clip: |
+  text
+keep: |+
+  text

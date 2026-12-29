@@ -1,0 +1,14 @@
+steps:
+  - "$edit":
+      value: "This is a long description with several words that should wrap across lines."
+      op: "replace"
+      path: "/description"
+      enabled: "yes"
+  - $edit:
+      enabled: "yes"
+      value: >-
+        This is a long description with several
+        words that should wrap across lines.
+      op: |-
+        replace
+      path: /description

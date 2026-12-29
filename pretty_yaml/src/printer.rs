@@ -136,6 +136,14 @@ impl DocGen for Block {
 
 impl DocGen for BlockMap {
     fn doc(&self, ctx: &Ctx) -> Doc<'static> {
+        if !ctx.options.key_order.is_empty()
+            && let Some(children) = crate::key_order::ordered_children(self, ctx)
+        {
+            return Doc::list(format_entries::<BlockMapEntry, false>(
+                children.into_iter(),
+                ctx,
+            ));
+        }
         Doc::list(format_line_break_separated_list::<_, BlockMapEntry, false>(
             self, ctx,
         ))
@@ -1171,9 +1179,18 @@ where
     N: AstNode<Language = YamlLanguage>,
     Item: AstNode<Language = YamlLanguage> + DocGen,
 {
-    let mut docs = Vec::with_capacity(2);
+    format_entries::<Item, SKIP_SIDE_WS>(node.syntax().children_with_tokens(), ctx)
+}
 
-    let mut children = node.syntax().children_with_tokens().peekable();
+fn format_entries<Item, const SKIP_SIDE_WS: bool>(
+    children: impl Iterator<Item = SyntaxElement>,
+    ctx: &Ctx,
+) -> Vec<Doc<'static>>
+where
+    Item: AstNode<Language = YamlLanguage> + DocGen,
+{
+    let mut docs = Vec::with_capacity(2);
+    let mut children = children.peekable();
     let mut prev_kind = SyntaxKind::WHITESPACE;
     while let Some(element) = children.next() {
         let kind = element.kind();
@@ -1724,7 +1741,7 @@ fn intersperse_lines(
     }
 }
 
-fn keeps_breaks(token: &SyntaxToken) -> bool {
+pub(super) fn keeps_breaks(token: &SyntaxToken) -> bool {
     match token.kind() {
         SyntaxKind::BLOCK_SCALAR_TEXT
         | SyntaxKind::COMMENT
@@ -1783,7 +1800,7 @@ fn format_block_tail(tail: &str, indent: usize, docs: &mut Vec<Doc<'static>>) {
 
 // The parser puts whitespace-only lines after the last content line in
 // a separate token. Appending a newline can change a clipped or kept value.
-fn preserve_block_ending(token: &SyntaxToken) -> bool {
+pub(super) fn preserve_block_ending(token: &SyntaxToken) -> bool {
     if token.kind() != SyntaxKind::BLOCK_SCALAR_TEXT || token.text().is_empty() {
         return false;
     }
@@ -1815,7 +1832,7 @@ fn reflow(text: &str, docs: &mut Vec<Doc<'static>>) {
     }
 }
 
-fn should_ignore(node: &SyntaxNode, ctx: &Ctx) -> bool {
+pub(super) fn should_ignore(node: &SyntaxNode, ctx: &Ctx) -> bool {
     // for the case that comment comes in the middle of a list of nodes
     node.prev_sibling_or_token()
         .and_then(|element| element.prev_sibling_or_token())

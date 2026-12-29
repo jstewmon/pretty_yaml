@@ -1,0 +1,20 @@
+---
+source: pretty_yaml/tests/fmt.rs
+---
+zulu: |+
+  text
+
+alpha: first
+beta: word
+
+zebra: |+
+  text
+
+charlie: first
+delta: word
+---
+clip: |
+  text
+keep: |
+  text
+strip: text

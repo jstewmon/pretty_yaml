@@ -68,6 +68,9 @@ impl From<LineBreak> for tiny_pretty::LineBreak {
 #[cfg_attr(feature = "config_serde", serde(default))]
 /// Configuration related to syntax.
 pub struct LanguageOptions {
+    #[cfg_attr(feature = "config_serde", serde(alias = "keyOrder"))]
+    pub key_order: Vec<KeyOrderRule>,
+
     pub quotes: Quotes,
 
     #[cfg_attr(feature = "config_serde", serde(alias = "quoteStyle"))]
@@ -126,6 +129,7 @@ pub struct LanguageOptions {
 impl Default for LanguageOptions {
     fn default() -> Self {
         LanguageOptions {
+            key_order: Vec::new(),
             quotes: Quotes::default(),
             quote_style: QuoteStyle::default(),
             trailing_comma: true,
@@ -193,4 +197,102 @@ pub enum ProseWrap {
     Preserve,
     Always,
     Block,
+}
+
+#[derive(Clone, Debug)]
+#[cfg_attr(
+    feature = "config_serde",
+    derive(Serialize, Deserialize),
+    serde(try_from = "RawKeyOrderRule")
+)]
+pub struct KeyOrderRule {
+    #[cfg_attr(feature = "config_serde", serde(flatten))]
+    pub selector: KeySelector,
+    pub order: Vec<String>,
+    pub sort: KeySort,
+}
+
+#[derive(Clone, Debug)]
+#[cfg_attr(
+    feature = "config_serde",
+    derive(Serialize, Deserialize),
+    serde(rename_all = "camelCase")
+)]
+pub enum KeySelector {
+    Key(String),
+    Path(Vec<KeyPathSegment>),
+}
+
+#[derive(Clone, Debug)]
+#[cfg_attr(
+    feature = "config_serde",
+    derive(Serialize, Deserialize),
+    serde(untagged, deny_unknown_fields)
+)]
+pub enum KeyPathSegment {
+    Name(String),
+    Literal { key: String },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "config_serde",
+    derive(Serialize, Deserialize),
+    serde(rename_all = "camelCase")
+)]
+pub enum KeySort {
+    #[default]
+    Preserve,
+    CaseSensitive,
+    CaseInsensitive,
+    UpperFirst,
+    LowerFirst,
+}
+
+#[cfg(feature = "config_serde")]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawKeyOrderRule {
+    #[serde(default, deserialize_with = "present")]
+    key: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    path: Option<Vec<KeyPathSegment>>,
+    #[serde(default, deserialize_with = "present")]
+    order: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "present")]
+    sort: Option<KeySort>,
+}
+
+// A missing field may use its default. An explicit null is a configuration error.
+#[cfg(feature = "config_serde")]
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+#[cfg(feature = "config_serde")]
+impl TryFrom<RawKeyOrderRule> for KeyOrderRule {
+    type Error = &'static str;
+
+    fn try_from(raw: RawKeyOrderRule) -> Result<Self, Self::Error> {
+        let selector = match (raw.key, raw.path) {
+            (Some(key), None) => KeySelector::Key(key),
+            (None, Some(path)) => KeySelector::Path(path),
+            _ => return Err("expected exactly one of key or path"),
+        };
+        if raw.order.is_none() && raw.sort.is_none() {
+            return Err("expected order or sort");
+        }
+        let order = raw.order.unwrap_or_default();
+        let mut seen = std::collections::HashSet::new();
+        if !order.iter().all(|key| seen.insert(key)) {
+            return Err("duplicate key in order");
+        }
+        Ok(Self {
+            selector,
+            order,
+            sort: raw.sort.unwrap_or_default(),
+        })
+    }
 }

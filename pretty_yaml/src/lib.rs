@@ -9,6 +9,7 @@ use tiny_pretty::{IndentKind, PrintOptions, print};
 use yaml_parser::{SyntaxError, ast::Root};
 
 pub mod config;
+mod key_order;
 mod printer;
 mod scalar;
 

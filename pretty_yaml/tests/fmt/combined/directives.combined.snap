@@ -1,0 +1,20 @@
+---
+source: pretty_yaml/tests/fmt.rs
+---
+steps:
+  - "$edit":
+      path: /description
+      op: replace
+      value: >-
+        This is a long description
+        with several words that
+        should wrap across lines.
+      enabled: "yes"
+  - $edit:
+      path: /description
+      op: replace
+      value: >-
+        This is a long description
+        with several words that
+        should wrap across lines.
+      enabled: "yes"

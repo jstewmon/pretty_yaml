@@ -1,0 +1,8 @@
+[directives]
+keyOrder = [
+  { path = ["profiles", "*", "steps", "[]", "$edit"], order = ["if", "path", "op", "value"], sort = "caseInsensitive" },
+  { key = "$edit", order = ["path", "op", "value", "if"] },
+  { path = ["**", "raw"], sort = "preserve" },
+  { path = ["**", {key = "*"}], order = ["zulu"] },
+  { path = ["**"], sort = "caseSensitive" },
+]
