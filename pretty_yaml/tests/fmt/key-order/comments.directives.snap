@@ -5,12 +5,12 @@ alpha: 3
 beta: 2 # beta
 zulu: 1 # zulu
 
-delta: 5
-echo: 4
-# comment for charlie
-charlie: 6
 able: 8
 bravo: 7
+# comment for charlie
+charlie: 6
+delta: 5
+echo: 4
 # pretty-yaml-ignore
 gamma:    [ 1,   2 ]
 hotel: 10

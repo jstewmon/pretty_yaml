@@ -68,10 +68,10 @@ For input keys `beta, Apple, apple, Beta`, the available modes produce these ord
 
 ## Comments
 
-Each rule accepts `comments`. The default, `"pin"`, keeps entries with leading comments in place and sorts each side independently. Use `"attach"` to move an adjacent run of full-line comments with the key at the same indentation.
+By default, adjacent full-line comments move with the key immediately below them at the same indentation. Set `"comments": "pin"` on a rule to keep those entries in place and sort each side independently.
 
 ```json
-{ "keyOrder": [{ "path": ["**"], "sort": "caseSensitive", "comments": "attach" }] }
+{ "keyOrder": [{ "path": ["**"], "sort": "caseSensitive" }] }
 ```
 
 For example, given this mapping
@@ -92,7 +92,7 @@ beta: 2
 zeta: 1
 ```
 
-A blank line between a document header and the first key keeps the header at the top and lets the keys sort in either mode. Elsewhere, detached comments and blank lines separate groups. A comment aligned with the mapping keys after an unindented sequence belongs to the following key.
+The default also applies to the first key in a document. Leave a blank line after a file header to keep it at the top while the keys sort in either mode. Elsewhere, detached comments and blank lines separate groups. A comment aligned with the mapping keys after an unindented sequence belongs to the following key.
 
 ## Scope
 

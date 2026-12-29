@@ -243,8 +243,8 @@ pub enum KeySort {
 )]
 pub enum KeyComments {
     #[default]
-    Pin,
     Attach,
+    Pin,
 }
 
 #[cfg(feature = "config_serde")]
