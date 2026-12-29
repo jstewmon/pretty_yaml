@@ -248,12 +248,18 @@ impl Edits {
 
 pub(super) fn prepare_comments(root: &Root, ctx: &Ctx) -> Option<Root> {
     let mut edits = Edits::default();
+    let mut sequence_maps = HashMap::new();
     for &offset in &ctx.index.comments {
         // covering_element uses binary search even for very wide mappings.
         let comment = root
             .syntax()
             .covering_element(TextRange::at(offset, 1.into()))
             .into_token()?;
+        // Comments already in a mapping move with their entry during sorting.
+        let owner = comment.parent()?.kind();
+        if owner == BLOCK_MAP {
+            continue;
+        }
         let Some(ws) = comment.next_token().filter(|t| t.kind() == WHITESPACE) else {
             continue;
         };
@@ -272,14 +278,16 @@ pub(super) fn prepare_comments(root: &Root, ctx: &Ctx) -> Option<Root> {
         let Some(map) = entry.parent().and_then(BlockMap::cast) else {
             continue;
         };
-        if map.entries().nth(1).is_none() {
-            continue;
-        }
-        let Some(rule) = matching_rule(&map, ctx) else {
-            continue;
-        };
-        let index = entry.index();
-        if comment.parent().is_some_and(|p| p.kind() == BLOCK_SEQ) && index > 0 {
+        if entry.index() > 0 {
+            // A later entry already proves there are at least two keys. Looking
+            // up the second key here would rescan the first gap for every run.
+            if owner != BLOCK_SEQ
+                || !*sequence_maps
+                    .entry(map.syntax().text_range())
+                    .or_insert_with(|| matching_rule(&map, ctx).is_some())
+            {
+                continue;
+            }
             let mut run = vec![];
             let mut last = comment;
             while let Some(space) = last
@@ -305,7 +313,10 @@ pub(super) fn prepare_comments(root: &Root, ctx: &Ctx) -> Option<Root> {
             }
             let pos = ws.index();
             edits.move_run(map.syntax(), pos, run);
-        } else if index == 0 && rule.comments == KeyComments::Attach && ws.text().contains('\n') {
+        } else if ws.text().contains('\n')
+            && matching_rule(&map, ctx).is_some_and(|rule| rule.comments == KeyComments::Attach)
+            && entry.next_sibling().is_some()
+        {
             let mut run = vec![];
             let mut after = ws;
             // Keep the document header outside the mapping. Nested
