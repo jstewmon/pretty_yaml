@@ -15,6 +15,7 @@ source: pretty_yaml/tests/fmt.rs
   456
   789
 
+
 - >2+
   123
   456
