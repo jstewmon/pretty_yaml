@@ -1,0 +1,43 @@
+---
+source: pretty_yaml/tests/fmt.rs
+---
+# generated
+
+a: 3
+b: 2
+z: 1
+---
+a: 3
+b: 2
+# about z
+z: 1
+---
+# generated
+
+# about a
+a: 2
+# about z
+z: 1
+---
+a: 3
+b: 1
+# about c
+# more
+c: 2
+---
+m:
+  a: 2
+  # about z
+  z: 1
+---
+z: 1
+# section
+
+b: 2
+a: 3
+---
+z: 1
+# pretty-yaml-ignore
+b:   [1,2]
+a: 3
+d: 4

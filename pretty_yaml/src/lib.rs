@@ -9,6 +9,7 @@ use tiny_pretty::{IndentKind, PrintOptions, print};
 use yaml_parser::{SyntaxError, ast::Root};
 
 pub mod config;
+mod key_order;
 mod printer;
 
 /// Format the given source input.
@@ -21,12 +22,19 @@ pub fn format_text(input: &str, options: &FormatOptions) -> Result<String, Synta
 /// Print the given concrete syntax tree.
 /// You may use this when you already have the parsed CST.
 pub fn print_tree(root: &Root, options: &FormatOptions) -> String {
+    let key_order_index = if !options.language.orders_keys() {
+        key_order::Index::default()
+    } else {
+        key_order::Index::new(root)
+    };
     let ctx = Ctx {
+        key_order_index: &key_order_index,
         indent_width: options.layout.indent_width,
         options: &options.language,
     };
+    let prepared = key_order::prepare_comments(root, &ctx);
     print(
-        &root.doc(&ctx),
+        &prepared.as_ref().unwrap_or(root).doc(&ctx),
         &PrintOptions {
             indent_kind: IndentKind::Space,
             line_break: options.layout.line_break.clone().into(),

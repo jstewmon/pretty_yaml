@@ -1,0 +1,7 @@
+zulu: 1 # pretty-yaml-ignore-extra
+beta: 2 ## pretty-yaml-ignore
+alpha: 3
+---
+zulu: 1 # pretty-yaml-ignore reason
+beta:    [1,2]
+alpha: 3

@@ -1,0 +1,12 @@
+[global]
+sortKeys = "case-sensitive"
+
+[exceptions]
+sortKeys = "caseSensitive"
+keyOrder = [
+  { key = "raw", sort = "preserve" },
+  { path = ["**", "raw"], sort = "upperFirst" },
+  { key = "partial", order = ["name"], sort = "preserve" },
+  { key = "lower", sort = "lowerFirst" },
+  { key = "inherit", order = ["name"] },
+]

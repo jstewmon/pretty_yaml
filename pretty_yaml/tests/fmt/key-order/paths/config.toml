@@ -1,0 +1,5 @@
+[paths]
+keyOrder = [
+  { path = [], order = ["missing", "zulu"], sort = "case-sensitive" },
+  { path = ["**", "steps", "[]", "$edit"], sort = "caseSensitive" },
+]

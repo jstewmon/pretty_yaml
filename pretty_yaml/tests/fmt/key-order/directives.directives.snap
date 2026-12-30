@@ -1,0 +1,33 @@
+---
+source: pretty_yaml/tests/fmt.rs
+---
+"*":
+  zulu: 1
+  alpha: 2
+profiles:
+  staging:
+    steps:
+      - $edit:
+          if: enabled
+          path: /retries
+          op: replace
+          value: 5
+          author: ops
+          note: temporary
+raw:
+  zulu: 1
+  alpha: 2
+steps:
+  - "$edit":
+      path: /retries
+      op: replace
+      value: 3
+      note: temporary
+      author: ops
+---
+other:
+  alpha: 2
+  zulu: 1
+raw:
+  zulu: 1
+  alpha: 2

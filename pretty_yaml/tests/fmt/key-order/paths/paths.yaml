@@ -1,0 +1,26 @@
+beta: 1
+alpha: 2
+zulu:
+  beta: 1
+  alpha: 2
+---
+steps:
+  - $edit:
+      z: 1
+      a: 2
+  - $edit:
+      z: 3
+      a: 4
+---
+steps:
+  "[]":
+    $edit:
+      z: 1
+      a: 2
+---
+steps:
+  more:
+    steps:
+      - $edit:
+          z: 1
+          a: 2

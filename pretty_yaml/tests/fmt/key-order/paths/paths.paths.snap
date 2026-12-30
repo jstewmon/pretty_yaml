@@ -1,0 +1,29 @@
+---
+source: pretty_yaml/tests/fmt.rs
+---
+zulu:
+  beta: 1
+  alpha: 2
+alpha: 2
+beta: 1
+---
+steps:
+  - $edit:
+      a: 2
+      z: 1
+  - $edit:
+      a: 4
+      z: 3
+---
+steps:
+  "[]":
+    $edit:
+      z: 1
+      a: 2
+---
+steps:
+  more:
+    steps:
+      - $edit:
+          a: 2
+          z: 1
