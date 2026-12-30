@@ -68,6 +68,9 @@ impl From<LineBreak> for tiny_pretty::LineBreak {
 #[cfg_attr(feature = "config_serde", serde(default))]
 /// Configuration related to syntax.
 pub struct LanguageOptions {
+    #[cfg_attr(feature = "config_serde", serde(alias = "sortKeys"))]
+    pub sort_keys: KeySort,
+
     #[cfg_attr(feature = "config_serde", serde(alias = "keyOrder"))]
     pub key_order: Vec<KeyOrderRule>,
 
@@ -126,9 +129,16 @@ pub struct LanguageOptions {
     pub ignore_comment_directive: String,
 }
 
+impl LanguageOptions {
+    pub(super) fn orders_keys(&self) -> bool {
+        self.sort_keys != KeySort::Preserve || !self.key_order.is_empty()
+    }
+}
+
 impl Default for LanguageOptions {
     fn default() -> Self {
         LanguageOptions {
+            sort_keys: KeySort::default(),
             key_order: Vec::new(),
             quotes: Quotes::default(),
             quote_style: QuoteStyle::default(),
@@ -209,7 +219,11 @@ pub struct KeyOrderRule {
     #[cfg_attr(feature = "config_serde", serde(flatten))]
     pub selector: KeySelector,
     pub order: Vec<String>,
-    pub sort: KeySort,
+    #[cfg_attr(
+        feature = "config_serde",
+        serde(skip_serializing_if = "Option::is_none")
+    )]
+    pub sort: Option<KeySort>,
     pub comments: KeyComments,
 }
 
@@ -302,7 +316,7 @@ impl TryFrom<RawKeyOrderRule> for KeyOrderRule {
         Ok(Self {
             selector,
             order,
-            sort: raw.sort.unwrap_or_default(),
+            sort: raw.sort,
             comments: raw.comments,
         })
     }

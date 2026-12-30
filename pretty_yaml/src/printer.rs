@@ -137,7 +137,7 @@ impl DocGen for Block {
 
 impl DocGen for BlockMap {
     fn doc(&self, ctx: &Ctx) -> Doc<'static> {
-        if !ctx.options.key_order.is_empty()
+        if ctx.options.orders_keys()
             && let Some(children) = crate::key_order::ordered_children(self, ctx)
         {
             return Doc::list(format_line_break_separated_list::<BlockMapEntry, false>(

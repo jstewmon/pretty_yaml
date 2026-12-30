@@ -12,6 +12,11 @@ pub(crate) fn resolve_config(
     global_config: &GlobalConfiguration,
 ) -> PluginResolveConfigurationResult<FormatOptions> {
     let mut diagnostics = Vec::new();
+    let (sort_keys, key_order) = resolve_key_order(&mut config).unwrap_or_else(|diagnostic| {
+        // Never apply a global sort if an exception could not be parsed.
+        diagnostics.push(diagnostic);
+        Default::default()
+    });
     let pretty_yaml_config = FormatOptions {
         layout: LayoutOptions {
             print_width: get_value(
@@ -66,7 +71,8 @@ pub(crate) fn resolve_config(
                     QuoteStyle::default()
                 }
             },
-            key_order: resolve_key_order(config.shift_remove("keyOrder"), &mut diagnostics),
+            sort_keys,
+            key_order,
             quotes: match &*get_value(
                 &mut config,
                 "quotes",
@@ -169,31 +175,39 @@ pub(crate) fn resolve_config(
 }
 
 fn resolve_key_order(
-    value: Option<ConfigKeyValue>,
-    diagnostics: &mut Vec<ConfigurationDiagnostic>,
-) -> Vec<KeyOrderRule> {
-    let Some(value) = value else { return vec![] };
+    config: &mut ConfigKeyMap,
+) -> Result<(KeySort, Vec<KeyOrderRule>), ConfigurationDiagnostic> {
+    let sort = config.shift_remove("sortKeys");
+    let rules = config.shift_remove("keyOrder");
+    let sort = sort
+        .map(|value| serde_json::to_value(value).and_then(serde_json::from_value))
+        .transpose()
+        .map_err(|err| ConfigurationDiagnostic {
+            property_name: "sortKeys".into(),
+            message: err.to_string(),
+        })?
+        .unwrap_or_default();
+    let Some(value) = rules else {
+        return Ok((sort, vec![]));
+    };
     let ConfigKeyValue::Array(rules) = value else {
-        diagnostics.push(ConfigurationDiagnostic {
+        return Err(ConfigurationDiagnostic {
             property_name: "keyOrder".into(),
             message: "expected an array of rules".into(),
         });
-        return vec![];
     };
     let mut parsed = Vec::with_capacity(rules.len());
     for (i, rule) in rules.into_iter().enumerate() {
-        match serde_json::to_value(rule).and_then(serde_json::from_value) {
-            Ok(rule) => parsed.push(rule),
-            Err(err) => {
-                diagnostics.push(ConfigurationDiagnostic {
+        parsed.push(
+            serde_json::to_value(rule)
+                .and_then(serde_json::from_value)
+                .map_err(|err| ConfigurationDiagnostic {
                     property_name: format!("keyOrder[{i}]"),
                     message: err.to_string(),
-                });
-                return vec![];
-            }
-        }
+                })?,
+        );
     }
-    parsed
+    Ok((sort, parsed))
 }
 
 #[cfg(test)]
@@ -203,7 +217,7 @@ mod tests {
 
     #[test]
     fn key_order_round_trip() {
-        let config = json!({"keyOrder": [
+        let config = json!({"sortKeys":"caseSensitive","keyOrder": [
             {"key":"$edit","order":["path","op"]},
             {"path":["**",{"key":"*"}],"sort":"upperFirst","comments":"pin"}
         ]});
@@ -212,7 +226,12 @@ mod tests {
         let encoded = serde_json::to_value(&result.config).unwrap();
         let decoded: FormatOptions = serde_json::from_value(encoded).unwrap();
         assert_eq!(decoded.language.key_order.len(), 2);
-        assert_eq!(decoded.language.key_order[1].sort, KeySort::UpperFirst);
+        assert_eq!(decoded.language.sort_keys, KeySort::CaseSensitive);
+        assert_eq!(decoded.language.key_order[0].sort, None);
+        assert_eq!(
+            decoded.language.key_order[1].sort,
+            Some(KeySort::UpperFirst)
+        );
         assert_eq!(decoded.language.key_order[0].comments, KeyComments::Attach);
         assert_eq!(decoded.language.key_order[1].comments, KeyComments::Pin);
     }
@@ -235,6 +254,46 @@ mod tests {
     }
 
     #[test]
+    fn global_sort_matches_explicit_rules() {
+        let inherited = json!({"sortKeys":"caseSensitive","keyOrder":[
+            {"key":"$base","order":["name","arguments"]},
+            {"path":["**","$edit","[]"],"order":["delete","insert_after","insert_before","replace","items"]}
+        ]});
+        let mut explicit = inherited.clone();
+        explicit.as_object_mut().unwrap().remove("sortKeys");
+        let rules = explicit["keyOrder"].as_array_mut().unwrap();
+        for rule in rules.iter_mut() {
+            rule["sort"] = json!("caseSensitive");
+        }
+        rules.push(json!({"path":["**"],"sort":"caseSensitive"}));
+        let input = "$edit:\n  - items: [one]\n    replace: old\n    delete: obsolete\n$base:\n  version: 2\n  arguments: []\n  name: example\n  author: ops\n";
+        let expected = "$base:\n  name: example\n  arguments: []\n  author: ops\n  version: 2\n$edit:\n  - delete: obsolete\n    replace: old\n    items: [one]\n";
+        for config in [inherited, explicit] {
+            let result =
+                resolve_config(serde_json::from_value(config).unwrap(), &Default::default());
+            assert!(result.diagnostics.is_empty());
+            let out = pretty_yaml::format_text(input, &result.config).unwrap();
+            assert_eq!(out, expected);
+            assert_eq!(pretty_yaml::format_text(&out, &result.config).unwrap(), out);
+        }
+    }
+
+    #[test]
+    fn invalid_ordering_options_disable_both() {
+        for config in [
+            json!({"sortKeys":"natural","keyOrder":[{"path":[],"order":["alpha"]}]}),
+            json!({"sortKeys":"caseSensitive","keyOrder":{}}),
+            json!({"sortKeys":"caseSensitive","keyOrder":[{"key":"a","order":[],"sort":null}]}),
+        ] {
+            let result =
+                resolve_config(serde_json::from_value(config).unwrap(), &Default::default());
+            assert_eq!(result.diagnostics.len(), 1);
+            assert!(result.config.language.key_order.is_empty());
+            assert_eq!(result.config.language.sort_keys, KeySort::Preserve);
+        }
+    }
+
+    #[test]
     fn invalid_exception_disables_fallback() {
         for invalid in [
             json!({"key":"foo","path":[],"order":[]}),
@@ -247,11 +306,12 @@ mod tests {
             json!({"path":[{"key":"*", "extra":1}],"order":[]}),
             json!({"path":[],"order":[],"extra":1}),
         ] {
-            let config = json!({"keyOrder":[invalid,{"path":["**"],"sort":"caseSensitive"}]});
+            let config = json!({"sortKeys":"caseSensitive","keyOrder":[invalid,{"path":["**"],"sort":"caseSensitive"}]});
             let result =
                 resolve_config(serde_json::from_value(config).unwrap(), &Default::default());
             assert_eq!(result.diagnostics[0].property_name, "keyOrder[0]");
             assert!(result.config.language.key_order.is_empty());
+            assert_eq!(result.config.language.sort_keys, KeySort::Preserve);
         }
     }
 }

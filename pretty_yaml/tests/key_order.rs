@@ -13,7 +13,7 @@ fn all(sort: KeySort) -> KeyOrderRule {
         selector: KeySelector::Path(vec![KeyPathSegment::Name("**".into())]),
         order: vec![],
         comments: KeyComments::default(),
-        sort,
+        sort: Some(sort),
     }
 }
 
@@ -41,6 +41,9 @@ fn case_order_and_stable_ties() {
         ),
     ] {
         check(input, expected, vec![all(sort)]);
+        let mut options = FormatOptions::default();
+        options.language.sort_keys = sort;
+        assert_eq!(format_text(input, &options).unwrap(), expected);
     }
 }
 
@@ -61,6 +64,9 @@ fn unsafe_mappings_keep_their_order() {
     ] {
         let default = format_text(input, &FormatOptions::default()).unwrap();
         check(input, &default, vec![all(KeySort::CaseSensitive)]);
+        let mut options = FormatOptions::default();
+        options.language.sort_keys = KeySort::CaseSensitive;
+        assert_eq!(format_text(input, &options).unwrap(), default);
     }
 }
 

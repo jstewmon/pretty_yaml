@@ -1,0 +1,24 @@
+---
+source: pretty_yaml/tests/fmt.rs
+---
+inherit:
+  # about alpha
+  alpha: 2
+  name: three
+  zulu: 1
+lower:
+  Beta: 1
+  apple: 2
+  beta: 3
+partial:
+  alpha: 3
+  name: two
+  zulu: 1
+raw:
+  alpha:
+    alpha: 2
+    zulu: 1
+  zulu: 1
+
+beta: 2
+zeta: 1

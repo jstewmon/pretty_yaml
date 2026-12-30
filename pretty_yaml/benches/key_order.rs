@@ -44,7 +44,7 @@ fn main() {
                 options.language.key_order.push(KeyOrderRule {
                     selector,
                     order: vec![],
-                    sort: KeySort::CaseSensitive,
+                    sort: Some(KeySort::CaseSensitive),
                     comments: KeyComments::default(),
                 });
                 // Warm up and verify key order and comment placement before timing.

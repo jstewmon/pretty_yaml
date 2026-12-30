@@ -5,6 +5,16 @@
   "description": "Configuration for dprint-plugin-yaml.",
   "type": "object",
   "definitions": {
+    "keySort": {
+      "type": "string",
+      "enum": [
+        "preserve",
+        "caseSensitive", "case-sensitive",
+        "caseInsensitive", "case-insensitive",
+        "upperFirst", "upper-first",
+        "lowerFirst", "lower-first"
+      ]
+    },
     "preferSingleLine": {
       "description": "Control whether items should be placed on single line as possible, even they're originally on multiple lines.",
       "type": "boolean",
@@ -12,6 +22,11 @@
     }
   },
   "properties": {
+    "sortKeys": {
+      "description": "Sort eligible block mappings, including unlisted keys in keyOrder rules.",
+      "allOf": [{ "$ref": "#/definitions/keySort" }],
+      "default": "preserve"
+    },
     "keyOrder": {
       "description": "Order block mapping keys using the first matching rule.",
       "type": "array",
@@ -49,15 +64,8 @@
             "default": "attach"
           },
           "sort": {
-            "type": "string",
-            "enum": [
-              "preserve",
-              "caseSensitive", "case-sensitive",
-              "caseInsensitive", "case-insensitive",
-              "upperFirst", "upper-first",
-              "lowerFirst", "lower-first"
-            ],
-            "default": "preserve"
+            "description": "Override sortKeys for unlisted keys in this mapping.",
+            "allOf": [{ "$ref": "#/definitions/keySort" }]
           }
         }
       }
