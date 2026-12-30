@@ -1,0 +1,21 @@
+raw:
+  zulu: 1
+  alpha:
+    zulu: 1
+    alpha: 2
+partial:
+  zulu: 1
+  name: two
+  alpha: 3
+lower:
+  Beta: 1
+  apple: 2
+  beta: 3
+inherit:
+  zulu: 1
+  # about alpha
+  alpha: 2
+  name: three
+
+zeta: 1
+beta: 2

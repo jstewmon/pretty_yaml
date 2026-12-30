@@ -22,7 +22,7 @@ pub fn format_text(input: &str, options: &FormatOptions) -> Result<String, Synta
 /// Print the given concrete syntax tree.
 /// You may use this when you already have the parsed CST.
 pub fn print_tree(root: &Root, options: &FormatOptions) -> String {
-    let key_order_index = if options.language.key_order.is_empty() {
+    let key_order_index = if !options.language.orders_keys() {
         key_order::Index::default()
     } else {
         key_order::Index::new(root)

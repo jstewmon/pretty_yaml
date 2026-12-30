@@ -1,5 +1,5 @@
 use crate::{
-    config::{KeyComments, KeyOrderRule, KeyPathSegment, KeySelector, KeySort},
+    config::{KeyComments, KeyPathSegment, KeySelector, KeySort},
     printer::{Ctx, is_ignore_comment, should_ignore},
 };
 use rowan::{
@@ -118,16 +118,31 @@ fn mapping_path(map: &BlockMap) -> Option<Vec<Step>> {
     Some(path)
 }
 
-fn matching_rule<'a>(map: &BlockMap, ctx: &'a Ctx) -> Option<&'a KeyOrderRule> {
+struct OrderingRule<'a> {
+    order: &'a [String],
+    sort: KeySort,
+    comments: KeyComments,
+}
+
+fn matching_rule<'a>(map: &BlockMap, ctx: &'a Ctx) -> Option<OrderingRule<'a>> {
     let path = mapping_path(map)?;
-    ctx.options
+    let rule = ctx
+        .options
         .key_order
         .iter()
         .find(|rule| match &rule.selector {
             KeySelector::Key(name) => matches!(path.last(), Some(Step::Key(k)) if name == k),
             KeySelector::Path(pattern) => matches_path(pattern, &path),
-        })
-        .filter(|rule| rule.sort != KeySort::Preserve || !rule.order.is_empty())
+        });
+    // Resolve the first match before checking for a no-op. An explicit
+    // preserve rule must suppress both later rules and global sorting.
+    let sort = rule.and_then(|r| r.sort).unwrap_or(ctx.options.sort_keys);
+    let order = rule.map_or(&[][..], |r| r.order.as_slice());
+    (sort != KeySort::Preserve || !order.is_empty()).then(|| OrderingRule {
+        sort,
+        order,
+        comments: rule.map(|r| r.comments).unwrap_or_default(),
+    })
 }
 
 // Offsets stay valid when we change which node owns a run of trivia.
@@ -420,7 +435,7 @@ fn leading_start(children: &[SyntaxElement], mut i: usize) -> usize {
 // Adding a newline would unpin an unterminated block on the next pass.
 // Leave the normal EOF policy alone when ordering cannot affect this value.
 pub(super) fn preserve_block_ending(root: &Root, ctx: &Ctx) -> bool {
-    !ctx.options.key_order.is_empty()
+    ctx.options.orders_keys()
         && root.syntax().last_token().is_some_and(|token| {
             token.kind() == SyntaxKind::BLOCK_SCALAR_TEXT
                 && !token.text().is_empty()
@@ -455,12 +470,12 @@ fn comment_range(
     i: usize,
     node: &SyntaxNode,
     map: &BlockMap,
-    rule: &KeyOrderRule,
+    comments: KeyComments,
     ctx: &Ctx,
 ) -> Option<(Range<usize>, usize, bool)> {
     // The parser can attach a leading or final inline comment to an
     // enclosing node. Keep those entries fixed, including ignore directives.
-    let begin = if rule.comments == KeyComments::Attach {
+    let begin = if comments == KeyComments::Attach {
         leading_start(children, i)
     } else {
         i
@@ -516,7 +531,7 @@ pub(super) fn ordered_children(map: &BlockMap, ctx: &Ctx) -> Option<Vec<SyntaxEl
         let name = key_name(&BlockMapEntry::cast(node.clone())?)?;
 
         let (range, lines, pinned) = if contains(&ctx.key_order_index.adjacent, node) {
-            comment_range(&children, i, node, map, rule, ctx)?
+            comment_range(&children, i, node, map, rule.comments, ctx)?
         } else {
             let lines = i
                 .checked_sub(1)

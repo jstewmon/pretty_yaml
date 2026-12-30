@@ -1,6 +1,6 @@
 # `keyOrder`
 
-Order the direct children of selected block mappings. The default is `[]`, which preserves source order everywhere.
+Order the direct children of selected block mappings. The default is an empty rule list. Unmatched mappings use [sortKeys](./sort-keys.md).
 
 ## Example
 
@@ -8,10 +8,10 @@ Put the target and operation first in each `$edit`, preserve the order of `steps
 
 ```json
 {
+  "sortKeys": "upperFirst",
   "keyOrder": [
-    { "key": "$edit", "order": ["path", "op", "value"], "sort": "upperFirst" },
-    { "path": ["steps", "[]"], "sort": "preserve" },
-    { "path": ["**"], "sort": "upperFirst" }
+    { "key": "$edit", "order": ["path", "op", "value"] },
+    { "path": ["steps", "[]"], "sort": "preserve" }
   ]
 }
 ```
@@ -54,19 +54,7 @@ The first matching rule wins. Each rule requires exactly one selector and at lea
 
 `order` lists keys to place first. Missing keys have no effect. Selectors and listed names always match case-sensitive string values. `sort` applies to the remaining keys, or all keys if `order` is omitted.
 
-Multiword sort modes also accept kebab-case spellings such as `case-sensitive`.
-
-For input keys `beta, Apple, apple, Beta`, the available modes produce these orders.
-
-| `sort` | Result |
-| --- | --- |
-| `preserve` (default) | beta, Apple, apple, Beta |
-| `caseSensitive` | Apple, Beta, apple, beta |
-| `caseInsensitive` | Apple, apple, beta, Beta |
-| `upperFirst` | Apple, apple, Beta, beta |
-| `lowerFirst` | apple, Apple, beta, Beta |
-
-`caseSensitive` uses Unicode scalar order. The other three sorting modes compare Unicode lowercase strings. Equal lowercase strings retain their relative order in `caseInsensitive`. For ties, `upperFirst` uses the original strings in ascending scalar order and `lowerFirst` uses descending order. These comparisons are locale independent.
+An omitted `sort` inherits [sortKeys](./sort-keys.md). An explicit `"sort": "preserve"` keeps the unlisted keys in source order. A rule with only a selector and `"sort": "preserve"` exempts the entire mapping. Its children still match independently.
 
 ## Comments
 
@@ -101,4 +89,4 @@ The default also applies to the first key in a document. Leave a blank line afte
 - Sequence items and flow mappings retain their order. Ignored entries stay fixed and separate groups. Inline comments move with their entries unless the parser attaches the comment outside the mapping, in which case the entry stays fixed.
 - Mappings with duplicate, complex, ambiguous or non-string keys, merge keys, multiline keys or double-quoted keys with escapes retain their order. Paths through unsupported keys are skipped.
 - Entries containing anchors, aliases or tags stay fixed and separate groups. Mappings inside anchored or tagged blocks retain their order. Ordinary block scalars can move. Entries ending in a keep-chomped or unterminated block stay fixed to protect their trailing whitespace.
-- An invalid rule disables the entire rule list in dprint and reports a diagnostic. This prevents a broad fallback from overriding a malformed exception.
+- If either ordering option is invalid, dprint reports a diagnostic and disables both for that configuration. A malformed exception cannot trigger global reordering.
